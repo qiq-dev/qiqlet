@@ -12,10 +12,11 @@
 // An App has routes for pages, an Api typed ones for JSON. Both are Routes,
 // which have a path prefix, middleware, and groups of their own.
 import File from "std/file";
+import EmbeddedFiles from "std/file";
 import max from "std/math";
 import preg_test from "std/regex";
-import Request, ResponseWriter, Router, UploadedFile, http_file_server, http_log, http_serve, http_strip_prefix
-    from "std/net/http/server";
+import Request, ResponseWriter, Router, UploadedFile, http_embedded_server, http_file_server, http_log, http_serve,
+    http_strip_prefix from "std/net/http/server";
 import Validated, ValidationError, validate from "./validation";
 
 // Thrown to reply with an error: `throw new HttpError(404)`. Without a
@@ -323,8 +324,17 @@ abstract class Routes {
 
     // Serves the files in `directory` at `path`.
     function files(string path, string directory): void {
-        string prefix = this->prefix() + path;
-        function(Request, ResponseWriter): void serve = http_strip_prefix(prefix, http_file_server(directory));
+        this->serveFiles(path, http_file_server(directory));
+    }
+
+    // Serves files inside the program at `path`, so it doesn't need them
+    // where it runs: `app->embedded("/static", embed_files("public"))`.
+    function embedded(string path, EmbeddedFiles files): void {
+        this->serveFiles(path, http_embedded_server(files));
+    }
+
+    private function serveFiles(string path, function(Request, ResponseWriter): void server): void {
+        function(Request, ResponseWriter): void serve = http_strip_prefix(this->prefix() + path, server);
         this->handle("GET", path + "/{path...}", function(Context c): void {
             serve(c->request, c->response);
             if (c->response->status() >= 400) {

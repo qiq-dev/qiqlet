@@ -1,5 +1,5 @@
 import Test from "std/testing";
-import file_put_contents, is_dir, mkdir, rmdir, unlink from "std/file";
+import embed_files, file_get_contents, file_put_contents, is_dir, mkdir, rmdir, unlink from "std/file";
 import Api, App, Context, Group, HttpError, Local from "./qiqlet";
 import TestClient, TestResponse from "./testing";
 
@@ -283,6 +283,20 @@ function test_files(Test t): void {
         unlink(directory + "/a.css");
         rmdir(directory);
     }
+}
+
+function test_embedded_files(Test t): void {
+    App app = new App();
+    app->embedded("/static", embed_files("examples/blog/public"));
+    app->group("/in")->embedded("/static", embed_files("examples/blog"));
+    TestClient client = new TestClient(app);
+    TestResponse css = client->get("/static/style.css");
+    t->equal(css->status, 200);
+    t->equal(css->header("Content-Type"), "text/css; charset=utf-8");
+    t->equal(css->text(), file_get_contents("examples/blog/public/style.css"));
+    t->equal(client->get("/in/static/public/style.css")->status, 200);
+    t->equal(show(client->get("/static/b.css")), "404 404 Not Found");
+    t->equal(client->get("/static/../blog.qiq")->status, 404);
 }
 
 function test_mistakes(Test t): void {

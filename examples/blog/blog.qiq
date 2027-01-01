@@ -3,6 +3,7 @@
 import App, Group, csrf_protection from "github.com/qiq-dev/qiqlet";
 import Limiter from "github.com/qiq-dev/qiqlet/limits";
 import DatabaseStore, Sessions from "github.com/qiq-dev/qiqlet/sessions";
+import embed_files from "std/file";
 import Database from "std/sql";
 import AuthorPages, ReaderPages from "./pages";
 import Posts from "./posts";
@@ -17,7 +18,7 @@ function blog_app(Database db, string passwordHash): App {
     App app = new App();
     app->use(csrf_protection());
     app->onError(reader->error);
-    app->files("/static", "public");
+    app->embedded("/static", embed_files("public"));
     app->get("/", reader->home);
     app->get("/posts/{slug}", reader->post);
     app->post("/posts/{slug}/comments", reader->comment);

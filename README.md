@@ -59,6 +59,7 @@ app->post("/posts", function(Context c): void {
     c->redirect("/posts");
 });
 app->files("/static", "public");    // the files in ./public
+app->embedded("/assets", embed_files("assets"));    // files inside the program
 ```
 
 - `{name}` matches one part of the path, and `{name...}` at the end matches the rest. The most specific route wins, whatever their order.
@@ -389,11 +390,13 @@ All of them have tests. To run one:
 qiq run examples/login/main.qiq
 ```
 
-The blog serves the files in its `public` folder, so start it from its own:
+The blog keeps its data in `blog.db`, in the folder you start it from:
 
 ```sh
 cd examples/blog
 BLOG_PASSWORD="something long" qiq run main.qiq    # then log in at localhost:8080/login
 ```
+
+Its stylesheet is inside the program, so `qiq build main.qiq -o blog` makes one file that you can copy to a server and run.
 
 After changing one of its templates, run `wisp build templates` there.
