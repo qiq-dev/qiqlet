@@ -1,0 +1,295 @@
+import Test from "std/testing";
+import file_put_contents, is_dir, mkdir, rmdir, unlink from "std/file";
+import Api, App, Context, Group, HttpError, Local from "./qiqlet";
+import TestClient, TestResponse from "./testing";
+
+class User {
+    function __construct(public int id, public string name, public int age = 0) {}
+}
+
+class NewUser {
+    function __construct(public string name, public int age, public string[] tags = []) {}
+}
+
+function show(TestResponse r): string {
+    return f"{r->status} {trim(r->text())}";
+}
+
+function test_pages(Test t): void {
+    App app = new App();
+    app->get("/", fn(Context c) => c->html("<h1>Home</h1>"));
+    app->get("/about/", fn(Context c) => c->text("about"));
+    app->get("/hello/{name}", fn(Context c) => c->text("Hello, " + c->param("name")));
+    app->get("/files/{path...}", fn(Context c) => c->text(c->param("path")));
+    app->post("/form", fn(Context c) => c->status(201)->text((c->form("a") ?? "none") + (c->query("b") ?? "")));
+    app->get("/old", fn(Context c) => c->redirect("/new", 301));
+    app->handle("", "/any", fn(Context c) => c->text(c->request->method));
+    app->put("/p", fn(Context c) => c->text("put"));
+    app->patch("/p", fn(Context c) => c->text("patch"));
+    app->delete("/p", fn(Context c) => c->text("delete"));
+    TestClient client = new TestClient(app);
+
+    TestResponse home = client->get("/");
+    t->equal(show(home), "200 <h1>Home</h1>");
+    t->equal(home->header("content-type"), "text/html; charset=utf-8");
+    t->equal(show(client->get("/about/")), "200 about");
+    t->equal(show(client->get("/about/more")), "404 404 Not Found");
+    t->equal(show(client->get("/hello/Ada%20L")), "200 Hello, Ada L");
+    t->equal(show(client->get("/files/a/b.txt")), "200 a/b.txt");
+    t->equal(show(client->post("/form?b=2", {"a" => "x y&"})), "201 x y&2");
+    TestResponse old = client->get("/old");
+    t->equal(old->status, 301);
+    t->equal(old->header("Location"), "/new");
+    t->equal(show(client->request("OPTIONS", "/any")), "200 OPTIONS");
+    t->equal(show(client->request("put", "/p")) + show(client->request("PATCH", "/p")) + show(client->delete("/p")),
+        "200 put200 patch200 delete");
+}
+
+function test_not_found_and_method(Test t): void {
+    App app = new App();
+    app->get("/a", fn(Context c) => c->text("a"));
+    Api api = app->api("/api");
+    api->get("/b", fn(Context c) => [1]);
+    TestClient client = new TestClient(app);
+    t->equal(show(client->get("/nope")), "404 404 Not Found");
+    TestResponse wrong = client->post("/a");
+    t->equal(show(wrong), "405 405 Method Not Allowed");
+    t->equal(wrong->header("Allow"), "GET, HEAD");
+    t->equal(show(client->get("/api/nope")), `404 {"error":"Not Found"}`);
+    t->equal(show(client->get("/api")), `404 {"error":"Not Found"}`);
+    t->equal(show(client->get("/apinope")), "404 404 Not Found");
+    t->equal(show(client->delete("/api/b")), `405 {"error":"Method Not Allowed"}`);
+    t->equal(client->delete("/api/b")->header("Content-Type"), "application/json");
+}
+
+function test_typed_json(Test t): void {
+    App app = new App();
+    Api api = app->api("/api");
+    api->get("/users", fn(Context c) => [new User(1, "Ada", 36)]);
+    api->get("/users/{id}", function(Context c): ?User {
+        int id = c->intParam("id");
+        return id == 1 ? new User(1, "Ada", 36) : null;
+    });
+    api->post("/users", function(NewUser input, Context c): User {
+        c->status(201);
+        return new User(2, input->name, input->age);
+    });
+    api->put("/users/{id}", fn(NewUser input, Context c) => new User(c->intParam("id"), input->name, input->age));
+    api->patch("/tags", fn(string[] tags, Context c) => len(tags));
+    api->delete("/users/{id}", function(Context c): void {});
+    api->delete("/verbose", fn(Context c) => c->json("gone"));
+    api->post("/inner", function(NewUser input, Context c): int {
+        int n = json_decode("oops");
+        return n;
+    });
+    TestClient client = new TestClient(app);
+
+    User[] users = client->get("/api/users")->json();
+    t->equal(users[0]->name, "Ada");
+    User one = client->get("/api/users/1")->json();
+    t->equal(one->age, 36);
+    t->equal(show(client->get("/api/users/9")), `404 {"error":"Not Found"}`);
+    t->equal(show(client->get("/api/users/x")), `404 {"error":"Not Found"}`);
+    TestResponse made = client->sendJson("POST", "/api/users", new NewUser("Lin", 20));
+    t->equal(show(made), `201 {"id":2,"name":"Lin","age":20}`);
+    t->equal(made->header("Content-Type"), "application/json");
+    t->equal(show(client->sendJson("PUT", "/api/users/5", new NewUser("Bo", 1))), `200 {"id":5,"name":"Bo","age":1}`);
+    t->equal(show(client->sendJson("PATCH", "/api/tags", ["a", "b"])), "200 2");
+    t->equal(show(client->delete("/api/users/1")), "204 ");
+    t->equal(show(client->delete("/api/verbose")), `200 "gone"`);
+
+    // Bodies that aren't what the handler takes.
+    map[string, string] json = {"Content-Type" => "application/json; charset=utf-8"};
+    map[string, string] bad = {
+        `{"name":"Ada","age":"x"}` => "age: expected int, found a string",
+        `{"name":"Ada"}` => `missing \"age\"`,
+        `{"name":null,"age":1}` => "name: expected string, found null",
+        `{"name":"Ada","age":1,"tags":[1]}` => "tags[0]: expected string, found a number",
+        `{"name":` => "syntax error at line 1, column 9: unexpected end of JSON, expected a JSON value"
+    };
+    foreach (bad as body => message) {
+        t->equal(show(client->request("POST", "/api/users", body, json)), "400 {\"error\":\"" + message + "\"}");
+    }
+    t->equal(client->request("POST", "/api/users", "", json)->status, 400);
+    t->equal(client->request("POST", "/api/users", `{"name":"Ada","age":1}`,
+        {"Content-Type" => "text/plain"})->status, 415);
+    t->equal(client->request("POST", "/api/users", `{"name":"Ada","age":1}`)->status, 415);
+    t->equal(client->request("POST", "/api/users", `{"name":"A","age":1}`,
+        {"Content-Type" => "application/vnd.api+json"})->status, 201);
+    // The handler's own bad JSON is a mistake of the program's.
+    t->equal(show(client->sendJson("POST", "/api/inner", new NewUser("Lin", 20))),
+        `500 {"error":"Internal Server Error"}`);
+}
+
+function test_queries(Test t): void {
+    App app = new App();
+    app->get("/list", fn(Context c) => c->text(to_string(c->intQuery("page", 1))));
+    TestClient client = new TestClient(app);
+    t->equal(show(client->get("/list")), "200 1");
+    t->equal(show(client->get("/list?page=")), "200 1");
+    t->equal(show(client->get("/list?page=7")), "200 7");
+    t->equal(show(client->get("/list?page=x")), "400 400 page must be a whole number");
+}
+
+function marker(string[] log, string name): function(Context, function(): void): void {
+    return function(Context c, function(): void next): void {
+        array_push(log, name);
+        next();
+        array_push(log, "/" + name);
+    };
+}
+
+function test_middleware_and_groups(Test t): void {
+    string[] log = [];
+    App app = new App();
+    app->use(marker(log, "app"));
+    Group admin = app->group("/admin");
+    admin->use(marker(log, "admin"));
+    admin->get("/", fn(Context c) => c->text("admin home"));
+    admin->get("/help/", fn(Context c) => c->text("help"));
+    Group reports = admin->group("/reports");
+    reports->get("/{id}", fn(Context c) => c->text("report " + c->param("id")));
+    // Added after the route, it still counts.
+    reports->use(marker(log, "reports"));
+    app->get("/", fn(Context c) => c->text("home"));
+    Api v1 = app->api("/api")->group("/v1");
+    v1->use(marker(log, "v1"));
+    v1->get("/n", fn(Context c) => 1);
+    TestClient client = new TestClient(app);
+
+    t->equal(show(client->get("/admin/reports/3")), "200 report 3");
+    t->equal(implode(log, " "), "app admin reports /reports /admin /app");
+    array_splice(log, 0, len(log));
+    t->equal(show(client->get("/admin")), "200 admin home");
+    t->equal(implode(log, " "), "app admin /admin /app");
+    t->equal(show(client->get("/admin/help/")), "200 help");
+    t->equal(client->get("/admin/")->status, 404);
+    array_splice(log, 0, len(log));
+    t->equal(show(client->get("/")), "200 home");
+    t->equal(implode(log, " "), "app /app");
+    array_splice(log, 0, len(log));
+    t->equal(show(client->get("/api/v1/n")), "200 1");
+    t->equal(implode(log, " "), "app v1 /v1 /app");
+    array_splice(log, 0, len(log));
+    // No route: the app's middleware still runs, and an error passes through it.
+    t->equal(client->get("/none")->status, 404);
+    t->equal(implode(log, " "), "app");
+}
+
+function test_middleware_can_stop(Test t): void {
+    Local<User> currentUser = new Local<User>();
+    App app = new App();
+    Group account = app->group("/account");
+    account->use(function(Context c, function(): void next): void {
+        string token = c->request->header("Authorization") ?? "";
+        if (token == "") {
+            throw new HttpError(401, "log in first");
+        }
+        if (token == "moved") {
+            c->redirect("/login");
+            return;
+        }
+        currentUser->set(c, new User(1, token));
+        next();
+    });
+    account->get("/", fn(Context c) => c->text(currentUser->require(c)->name));
+    app->get("/open", fn(Context c) => c->text(currentUser->get(c)?->name ?? "nobody"));
+    app->get("/broken", fn(Context c) => c->text(currentUser->require(c)->name));
+    TestClient client = new TestClient(app);
+    t->equal(show(client->get("/account")), "401 401 log in first");
+    client->headers["Authorization"] = "Ada";
+    t->equal(show(client->get("/account")), "200 Ada");
+    t->equal(show(client->get("/open")), "200 nobody");
+    t->equal(client->get("/broken")->status, 500);
+    client->headers["Authorization"] = "moved";
+    t->equal(client->get("/account")->status, 302);
+}
+
+function test_errors(Test t): void {
+    App app = new App();
+    app->use(function(Context c, function(): void next): void {
+        c->header("X-App", "yes");
+        next();
+    });
+    app->get("/half", function(Context c): void {
+        c->html("<p>half a page");
+        throw new RuntimeException("secret detail");
+    });
+    app->get("/teapot", function(Context c): void {
+        throw new HttpError(418, "short and stout");
+    });
+    TestClient client = new TestClient(app);
+    TestResponse half = client->get("/half");
+    t->equal(show(half), "500 500 Internal Server Error");
+    t->equal(half->header("X-App"), "yes");
+    t->equal(half->header("Content-Type"), "text/plain; charset=utf-8");
+    t->equal(show(client->get("/teapot")), "418 418 short and stout");
+
+    app->onError(fn(Context c, HttpError e) => c->html(f"<h1>{e->status}: {e->getMessage()}</h1>"));
+    t->equal(show(client->get("/none")), "404 <h1>404: Not Found</h1>");
+    t->equal(show(client->get("/half")), "500 <h1>500: Internal Server Error</h1>");
+    app->debug = true;
+    t->equal(show(client->get("/half")), "500 <h1>500: secret detail</h1>");
+    app->debug = false;
+    app->onError(function(Context c, HttpError e): void {
+        c->html("broken");
+        throw new RuntimeException("the error page failed");
+    });
+    t->equal(show(client->get("/teapot")), "500 500 Internal Server Error");
+    t->throws(fn() => new HttpError(200), "InvalidArgumentException");
+}
+
+function test_cookies(Test t): void {
+    App app = new App();
+    app->get("/count", function(Context c): void {
+        int n = to_int(c->cookie("n") ?? "0") + 1;
+        c->response->setCookie("n", to_string(n));
+        c->response->setCookie("name", "Ada; L");
+        c->text(f"{n} {c->cookie("name") ?? "-"}");
+    });
+    app->get("/forget", function(Context c): void {
+        c->response->deleteCookie("n");
+        c->text("ok");
+    });
+    TestClient client = new TestClient(app);
+    t->equal(client->get("/count")->text(), "1 -");
+    t->equal(client->get("/count")->text(), "2 Ada; L");
+    t->equal(client->cookie("name"), "Ada; L");
+    client->get("/forget");
+    t->equal(client->cookie("n"), null);
+    t->equal(client->get("/count")->text(), "1 Ada; L");
+    t->equal(new TestClient(app)->get("/count")->text(), "1 -");
+}
+
+function test_files(Test t): void {
+    string directory = "test_public";
+    if (!is_dir(directory)) {
+        mkdir(directory);
+    }
+    file_put_contents(directory + "/a.css", "body {}");
+    try {
+        App app = new App();
+        app->files("/static", directory);
+        app->group("/in")->files("/static", directory);
+        TestClient client = new TestClient(app);
+        TestResponse css = client->get("/static/a.css");
+        t->equal(show(css), "200 body {}");
+        t->equal(css->header("Content-Type"), "text/css; charset=utf-8");
+        t->equal(show(client->get("/in/static/a.css")), "200 body {}");
+        t->equal(show(client->get("/static/b.css")), "404 404 Not Found");
+        t->equal(client->get("/static/../qiq.mod")->status, 404);
+        t->equal(client->get("/static/..%2fqiq.mod")->status, 404);
+    } finally {
+        unlink(directory + "/a.css");
+        rmdir(directory);
+    }
+}
+
+function test_mistakes(Test t): void {
+    App app = new App();
+    app->get("/a", fn(Context c) => c->text("a"));
+    t->throws(fn() => app->get("/a", fn(Context c) => c->text("b")), "InvalidArgumentException");
+    t->throws(fn() => app->get("a", fn(Context c) => c->text("b")), "InvalidArgumentException");
+    t->throws(fn() => app->group("admin"), "InvalidArgumentException");
+    t->throws(fn() => app->group("/admin/"), "InvalidArgumentException");
+}

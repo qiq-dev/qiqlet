@@ -1,0 +1,77 @@
+// Notes: a page, and a JSON API that needs a token. main.qiq serves it.
+import Api, App, Context, HttpError, Local from "github.com/qiq-dev/qiqlet";
+import Database from "std/sql";
+
+class User {
+    function __construct(public int id, public string name) {}
+}
+
+class Note {
+    function __construct(public int id, public string text, public bool done) {}
+}
+
+class NewNote {
+    function __construct(public string text, public bool done = false) {}
+}
+
+// Where notes are kept.
+class Notes {
+    function __construct(private Database db) {
+        db->execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, text TEXT NOT NULL, done BOOLEAN NOT NULL)");
+    }
+
+    function all(User user): Note[] {
+        return this->db->queryAs("SELECT id, text, done FROM notes WHERE user_id = ? ORDER BY id", user->id);
+    }
+
+    function find(User user, int id): ?Note {
+        return this->db->queryOneAs("SELECT id, text, done FROM notes WHERE user_id = ? AND id = ?", user->id, id);
+    }
+
+    function add(User user, NewNote note): Note {
+        this->db->execute("INSERT INTO notes (user_id, text, done) VALUES (?, ?, ?)", user->id, note->text, note->done);
+        return new Note(this->db->lastInsertId(), note->text, note->done);
+    }
+
+    function remove(User user, int id): bool {
+        return this->db->execute("DELETE FROM notes WHERE user_id = ? AND id = ?", user->id, id) > 0;
+    }
+}
+
+// Builds the app from what it needs, so a test can give it a database of its
+// own.
+function notes_app(Database db, map[string, User] tokens): App {
+    Notes notes = new Notes(db);
+    Local<User> currentUser = new Local<User>();
+    App app = new App();
+
+    app->get("/",
+        fn(Context c) => c->html("<!doctype html><title>Notes</title><h1>Notes</h1><p>The API is at /api/notes."));
+
+    Api api = app->api("/api");
+    api->use(function(Context c, function(): void next): void {
+        string header = c->request->header("Authorization") ?? "";
+        ?User user = str_starts_with(header, "Bearer ") ? tokens[substr(header, 7)] ?? null : null;
+        if (user == null) {
+            throw new HttpError(401, "send a token: Authorization: Bearer ...");
+        }
+        currentUser->set(c, user);
+        next();
+    });
+
+    api->get("/notes", fn(Context c) => notes->all(currentUser->require(c)));
+    api->get("/notes/{id}", fn(Context c) => notes->find(currentUser->require(c), c->intParam("id")));
+    api->post("/notes", function(NewNote input, Context c): Note {
+        if (trim(input->text) == "") {
+            throw new HttpError(422, "a note needs some text");
+        }
+        c->status(201);
+        return notes->add(currentUser->require(c), input);
+    });
+    api->delete("/notes/{id}", function(Context c): void {
+        if (!notes->remove(currentUser->require(c), c->intParam("id"))) {
+            throw new HttpError(404);
+        }
+    });
+    return app;
+}

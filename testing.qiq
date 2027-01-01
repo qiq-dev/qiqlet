@@ -1,0 +1,116 @@
+// Calls an App's routes from tests, without a network:
+//
+//   TestClient client = new TestClient(app);
+//   TestResponse r = client->get("/users/1");
+//   t->equal(r->status, 200);
+import Request, ResponseWriter from "std/net/http/server";
+import http_build_query, rawurldecode from "std/net/http";
+import App from "./qiqlet";
+
+// What an App replied.
+final class TestResponse {
+    public int status;
+    public byte[] bytes;
+    private ResponseWriter writer;
+
+    function __construct(ResponseWriter writer) {
+        this->writer = writer;
+        this->status = writer->status();
+        this->bytes = writer->bytes();
+    }
+
+    function text(): string {
+        return bytes_to_string(this->bytes);
+    }
+
+    // The body, read as the type the result is used as.
+    function json<T>(): T {
+        return json_decode(this->text());
+    }
+
+    // A header (the name in any case), or null. Cookies are in `cookies`.
+    function header(string name): ?string {
+        return this->writer->header(name);
+    }
+
+    // The Set-Cookie headers.
+    function cookies(): string[] {
+        return this->writer->cookies();
+    }
+}
+
+// A client of an App, which keeps the cookies it's sent, as a browser does,
+// whatever their paths.
+final class TestClient {
+    // Headers sent with every request, such as Authorization.
+    public map[string, string] headers = {};
+    private App app;
+    private map[string, string] cookieValues = {};
+
+    function __construct(App app) {
+        this->app = app;
+    }
+
+    function get(string url): TestResponse {
+        return this->request("GET", url);
+    }
+
+    function delete(string url): TestResponse {
+        return this->request("DELETE", url);
+    }
+
+    // Posts a form.
+    function post(string url, map[string, string] fields = {}): TestResponse {
+        return this->request("POST", url, http_build_query(fields),
+            {"Content-Type" => "application/x-www-form-urlencoded"});
+    }
+
+    // Sends `value` as JSON, with any method.
+    function sendJson<T>(string method, string url, T value): TestResponse {
+        return this->request(method, url, json_encode(value), {"Content-Type" => "application/json"});
+    }
+
+    // Sends any request. `url` is a path, with a query string or not.
+    function request(string method, string url, string body = "", map[string, string] headers = {}): TestResponse {
+        int question = strpos(url, "?");
+        string path = question < 0 ? url : substr(url, 0, question);
+        string query = question < 0 ? "" : substr(url, question + 1);
+        // As the server passes them on: the names in lower case.
+        map[string, string] sent = {"host" => "localhost"};
+        foreach ([this->headers, headers] as each) {
+            foreach (each as name => value) {
+                sent[strtolower(name)] = value;
+            }
+        }
+        if (len(this->cookieValues) > 0 && !map_key_exists(sent, "cookie")) {
+            string[] pairs = [];
+            foreach (this->cookieValues as name => value) {
+                array_push(pairs, name + "=" + value);
+            }
+            sent["cookie"] = implode(pairs, "; ");
+        }
+        Request r = new Request(strtoupper(method), path, query, "HTTP/1.1", sent, string_to_bytes(body),
+            "127.0.0.1:50000");
+        ResponseWriter w = new ResponseWriter();
+        this->app->respond(r, w);
+        foreach (w->cookies() as line) {
+            string pair = explode(line, ";")[0];
+            int equals = strpos(pair, "=");
+            string name = substr(pair, 0, equals);
+            if (str_contains(line, "; Max-Age=0") || str_contains(line, "; Max-Age=-")) {
+                unset(this->cookieValues[name]);
+            } else {
+                this->cookieValues[name] = substr(pair, equals + 1);
+            }
+        }
+        return new TestResponse(w);
+    }
+
+    // The value of a cookie the client has, decoded, or null.
+    function cookie(string name): ?string {
+        if (map_key_exists(this->cookieValues, name)) {
+            return rawurldecode(this->cookieValues[name]);
+        }
+        return null;
+    }
+}

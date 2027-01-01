@@ -1,0 +1,213 @@
+# qiqlet
+
+A small web framework for [qiq](https://qiq-lang.com/), where the compiler checks your endpoints. Say what a JSON endpoint takes and returns, and qiqlet reads the request, rejects what doesn't fit, and writes the response.
+
+```qiq
+import Api, App, Context from "github.com/qiq-dev/qiqlet";
+
+class NewUser {
+    function __construct(public string name, public int age) {}
+}
+
+class User {
+    function __construct(public int id, public string name, public int age) {}
+}
+
+App app = new App();
+app->get("/", fn(Context c) => c->html("<h1>Hello</h1>"));
+
+Api api = app->api("/api");
+api->post("/users", function(NewUser input, Context c): User {
+    c->status(201);
+    return new User(1, input->name, input->age);
+});
+
+app->serve(":8080");
+```
+
+```sh
+$ curl localhost:8080/api/users -H "Content-Type: application/json" -d '{"name": "Ada", "age": 36}'
+{"id":1,"name":"Ada","age":36}
+$ curl localhost:8080/api/users -H "Content-Type: application/json" -d '{"name": "Ada", "age": "x"}'
+{"error":"age: expected int, found a string"}
+$ curl localhost:8080/api/users -H "Content-Type: application/json" -d '{"name": "Ada"}'
+{"error":"missing \"age\""}
+```
+
+`qiq build` turns an app into one program with the server inside, so there's nothing else to install where it runs.
+
+## Install
+
+```sh
+qiq get github.com/qiq-dev/qiqlet
+```
+
+It needs qiq 1.4 or later.
+
+## Routes
+
+`get`, `post`, `put`, `patch`, and `delete` add a route, and `handle` one for any other method, or with `""` for every method:
+
+```qiq
+app->get("/posts/{id}", fn(Context c) => c->html(render_post(posts->find(c->intParam("id")))));
+app->get("/docs/{path...}", fn(Context c) => c->text(c->param("path")));
+app->post("/posts", function(Context c): void {
+    posts->add(c->form("title") ?? "", c->file("photo"));
+    c->redirect("/posts");
+});
+app->files("/static", "public");    // the files in ./public
+```
+
+- `{name}` matches one part of the path, and `{name...}` at the end matches the rest. The most specific route wins, whatever their order.
+- A path that no route has gets a 404, and the wrong method a 405.
+
+For pages, [wisp](https://github.com/qiq-dev/wisp) compiles templates into functions whose arguments are checked too.
+
+## The context
+
+Each handler gets a `Context`:
+
+| | |
+| --- | --- |
+| `param(name)`, `intParam(name)` | A wildcard of the path. With `intParam`, anything but a whole number is a 404. |
+| `query(name)`, `intQuery(name, fallback)` | A field of the query string. With `intQuery`, anything but a whole number is a 400. |
+| `form(name)`, `file(name)`, `cookie(name)` | A form's field or file, or a cookie, or null |
+| `text(s)`, `html(s)`, `json(value)`, `redirect(url)` | Write the response |
+| `status(code)`, `header(name, value)` | Set its status or a header, as in `c->status(201)->json(user)` |
+| `onFinish(action)` | Runs a function once the response is ready, even after an error |
+| `request`, `response` | The standard library's `Request` and `ResponseWriter`, for the rest, such as `c->response->setCookie("theme", "dark")` |
+
+## JSON APIs
+
+The routes of an `Api` take and return values instead of writing responses:
+
+```qiq
+Api api = app->api("/api");
+
+api->get("/users", fn(Context c) => users->all());
+api->get("/users/{id}", function(Context c): ?User {
+    return users->find(c->intParam("id"));    // null is a 404
+});
+api->put("/users/{id}", fn(NewUser input, Context c) => users->update(c->intParam("id"), input));
+api->delete("/users/{id}", fn(Context c) => users->remove(c->intParam("id")));    // 204
+```
+
+- `post`, `put`, and `patch` read the body into the type of the function's first parameter. Every property must be there, unless it has a default or can be null. A body that doesn't fit is a 400 that says why, and your function isn't called.
+- The request must say `Content-Type: application/json`, or it's a 415. That also keeps out forms on other sites, which can't send it.
+- Errors are JSON, including a 404 for a path under `/api` that has no route: `{"error": "Not Found"}`.
+- Only public properties are written, so keep what clients mustn't see, such as a password's hash, private or in another class.
+
+## Groups and middleware
+
+A group's routes share a path and middleware. Middleware gets the context and a function that carries on:
+
+```qiq
+app->use(function(Context c, function(): void next): void {
+    c->header("X-Frame-Options", "DENY");
+    next();
+});
+
+Group admin = app->group("/admin");
+admin->use(function(Context c, function(): void next): void {
+    if (c->cookie("admin") == null) {
+        c->redirect("/login");
+        return;    // stops here
+    }
+    next();
+});
+admin->get("/", fn(Context c) => c->html("<h1>Admin</h1>"));    // /admin
+```
+
+- The app's middleware runs for every request, even one without a route. A group's runs for its own routes, after that.
+- Groups and APIs can have groups inside them, with `group`.
+- Exceptions pass through the middleware, so it can catch one, or roll something back in a `finally`. The error response is written after that.
+
+To pass something on, such as the user who's logged in, keep it in a `Local`. Handlers get it with its type, without a cast:
+
+```qiq
+Local<User> currentUser = new Local<User>();
+
+api->use(function(Context c, function(): void next): void {
+    currentUser->set(c, find_user(c) ?? throw new HttpError(401));
+    next();
+});
+api->get("/me", fn(Context c) => currentUser->require(c));
+```
+
+`require` throws if nothing was set for the request, and `get` returns null.
+
+## Errors
+
+Throw an `HttpError` to reply with an error, from a handler, middleware, or anything they call:
+
+```qiq
+throw new HttpError(403, "only the author can change a post");
+```
+
+Any other exception is a 500. It's logged with its stack trace, and the client only sees `Internal Server Error`, or with `new App(debug: true)` the exception's message too.
+
+`onError` writes your own error pages, for everything but an `Api`:
+
+```qiq
+app->onError(fn(Context c, HttpError e) => c->html(render_error(e->status, e->getMessage())));
+```
+
+An error replaces what the handler wrote, but not headers and cookies it set.
+
+## No container
+
+Create what your app needs, and pass it on. If something is missing, the program doesn't compile:
+
+```qiq
+function shop_app(Database db, Mailer mailer): App {
+    Orders orders = new Orders(db, mailer);
+    App app = new App();
+    app->api("/api")->get("/orders", fn(Context c) => orders->all());
+    return app;
+}
+```
+
+A test can then give it a database of its own.
+
+## Tests
+
+`TestClient` calls an app without a network or a port, and keeps its cookies as a browser does:
+
+```qiq
+import Test from "std/testing";
+import TestClient from "github.com/qiq-dev/qiqlet/testing";
+
+function test_adding_a_user(Test t): void {
+    TestClient client = new TestClient(my_app(Database::open("sqlite::memory:")));
+    User made = client->sendJson("POST", "/api/users", new NewUser("Ada", 36))->json();
+    t->equal(made->name, "Ada");
+    t->equal(client->get("/api/users/99")->status, 404);
+}
+```
+
+`get(url)`, `delete(url)`, `post(url, fields)` for a form, and `request(method, url, body, headers)` for anything else return a `TestResponse`, with `status`, `text()`, `json()`, `header(name)`, and `cookies()`. Set `client->headers["Authorization"]` to send a header each time.
+
+## Serving
+
+```qiq
+app->serve("127.0.0.1:8080", trustProxy: true, concurrency: 100);
+```
+
+- There's a process for each CPU, or `workers` of them, each handling `concurrency` requests at a time (one by default). More suits handlers that wait for a database or another service.
+- Put nginx or Caddy in front for HTTPS, and set `trustProxy` so the client's address is right.
+- `log: false` turns off the line written for each request.
+- `app->handler()` is the app as a handler for `std/net/http/server`, for example to compress responses with `http_gzip`.
+
+qiqlet adds about 5 microseconds of CPU time to each request, compared with the standard library's router on its own.
+
+## Example
+
+[examples/notes](examples/notes) is a small API with a login, a database, and tests:
+
+```sh
+qiq run examples/notes/main.qiq
+```
+
+## Not there yet
+
+Sessions, CSRF protection for forms, and validation rules, such as a minimum length. Until then, check a token of your own in forms that change something for a user with a login cookie.

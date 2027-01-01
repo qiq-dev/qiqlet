@@ -1,0 +1,9 @@
+// Serves the notes app on port 8080, with its data in ./notes.db:
+//
+//   qiq run examples/notes/main.qiq
+//   curl localhost:8080/api/notes -H "Authorization: Bearer ada-token"
+import Database from "std/sql";
+import User, notes_app from "./notes";
+
+map[string, User] tokens = {"ada-token" => new User(1, "Ada"), "lin-token" => new User(2, "Lin")};
+notes_app(Database::open("sqlite:notes.db"), tokens)->serve(":8080");

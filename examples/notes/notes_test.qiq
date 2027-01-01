@@ -1,0 +1,33 @@
+import Test from "std/testing";
+import Database from "std/sql";
+import TestClient from "github.com/qiq-dev/qiqlet/testing";
+import NewNote, Note, User, notes_app from "./notes";
+
+function client_of(string token): TestClient {
+    map[string, User] tokens = {"a" => new User(1, "Ada"), "l" => new User(2, "Lin")};
+    TestClient client = new TestClient(notes_app(Database::open("sqlite::memory:"), tokens));
+    client->headers["Authorization"] = "Bearer " + token;
+    return client;
+}
+
+function test_notes(Test t): void {
+    TestClient client = client_of("a");
+    Note made = client->sendJson("POST", "/api/notes", new NewNote("Buy milk"))->json();
+    t->equal(made->text, "Buy milk");
+    t->equal(client->get("/api/notes")->text(), `[{"id":1,"text":"Buy milk","done":false}]`);
+    t->equal(client->get(f"/api/notes/{made->id}")->status, 200);
+    t->equal(client->sendJson("POST", "/api/notes", new NewNote(" "))->status, 422);
+
+    client->headers["Authorization"] = "Bearer l";
+    t->equal(client->get("/api/notes")->text(), "[]");
+    t->equal(client->delete("/api/notes/1")->status, 404);
+
+    client->headers["Authorization"] = "Bearer a";
+    t->equal(client->delete("/api/notes/1")->status, 204);
+    t->equal(client->get("/api/notes/1")->status, 404);
+}
+
+function test_needs_a_token(Test t): void {
+    t->equal(client_of("nope")->get("/api/notes")->status, 401);
+    t->equal(client_of("nope")->get("/")->status, 200);
+}
