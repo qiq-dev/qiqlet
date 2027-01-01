@@ -338,11 +338,21 @@ qiqlet adds about 5 microseconds of CPU time to each request, compared with the 
 
 ## Examples
 
+- [examples/blog](examples/blog) is a whole site: posts with drafts, comments, pages of results, a feed, and an author who logs in to write. Its pages are [wisp](https://github.com/qiq-dev/wisp) templates.
 - [examples/login](examples/login) has pages that need a login, with hashed passwords, a session, and protected forms.
 - [examples/notes](examples/notes) is a small JSON API with tokens and a database.
 
-Both have tests. To run one:
+All of them have tests. To run one:
 
 ```sh
 qiq run examples/login/main.qiq
 ```
+
+The blog serves the files in its `public` folder, so start it from its own:
+
+```sh
+cd examples/blog
+BLOG_PASSWORD="something long" qiq run main.qiq    # then log in at localhost:8080/login
+```
+
+After changing one of its templates, run `wisp build templates` there.

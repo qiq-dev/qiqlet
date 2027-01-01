@@ -1,0 +1,38 @@
+// A small blog: posts with drafts, comments, a feed, and an author who logs
+// in to write. main.qiq serves it.
+import App, Group, csrf_protection from "github.com/qiq-dev/qiqlet";
+import DatabaseStore, Sessions from "github.com/qiq-dev/qiqlet/sessions";
+import Database from "std/sql";
+import AuthorPages, ReaderPages from "./pages";
+import Posts from "./posts";
+import Visitor from "./visitor";
+
+function blog_app(Database db, string passwordHash): App {
+    Posts posts = new Posts(db);
+    Sessions<Visitor> sessions = new Sessions<Visitor>(new DatabaseStore(db));
+    ReaderPages reader = new ReaderPages(posts, sessions);
+    AuthorPages author = new AuthorPages(posts, sessions, passwordHash);
+
+    App app = new App();
+    app->use(csrf_protection());
+    app->onError(reader->error);
+    app->files("/static", "public");
+    app->get("/", reader->home);
+    app->get("/posts/{slug}", reader->post);
+    app->post("/posts/{slug}/comments", reader->comment);
+    app->get("/feed.xml", reader->feed);
+    app->get("/login", author->loginForm);
+    app->post("/login", author->login);
+    app->post("/logout", author->logout);
+
+    Group admin = app->group("/admin");
+    admin->use(author->requireLogin);
+    admin->get("/", author->list);
+    admin->get("/new", author->newForm);
+    admin->post("/new", author->add);
+    admin->get("/posts/{id}", author->editForm);
+    admin->post("/posts/{id}", author->change);
+    admin->post("/posts/{id}/delete", author->remove);
+    admin->post("/posts/{id}/comments/{comment}/delete", author->removeComment);
+    return app;
+}

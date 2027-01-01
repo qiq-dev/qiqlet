@@ -1,0 +1,14 @@
+// What the blog remembers about a visitor.
+class Visitor {
+    // Whether they're logged in as the blog's author.
+    public bool author = false;
+    // Shown once, on the next page.
+    public string notice = "";
+
+    // The notice, which is then gone.
+    function takeNotice(): string {
+        string notice = this->notice;
+        this->notice = "";
+        return notice;
+    }
+}

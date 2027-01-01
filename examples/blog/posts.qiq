@@ -1,0 +1,143 @@
+// What the blog keeps: posts and the comments on them.
+import Errors, Validated from "github.com/qiq-dev/qiqlet/validation";
+import rawurlencode from "std/net/http";
+import Database from "std/sql";
+import preg_replace, preg_split from "std/regex";
+import gmdate, time from "std/time";
+
+class Post {
+    // `published` is a Unix time, or null for a draft.
+    function __construct(public int id, public string slug, public string title, public string body,
+        public ?int published, public int comments) {}
+
+    function url(): string {
+        return "/posts/" + rawurlencode(this->slug);
+    }
+
+    function date(): string {
+        return this->published == null ? "Draft" : gmdate("j F Y", this->published);
+    }
+
+    // The date as an RSS feed has it.
+    function feedDate(): string {
+        return gmdate("D, d M Y H:i:s", this->published ?? 0) + " GMT";
+    }
+
+    // The body's paragraphs, which blank lines separate.
+    function paragraphs(): string[] {
+        return preg_split(trim(this->body), "/\\R\\s*\\R/");
+    }
+}
+
+class Comment {
+    function __construct(public int id, public string name, public string body, public int written) {}
+
+    function date(): string {
+        return gmdate("j F Y, H:i", this->written) + " UTC";
+    }
+}
+
+// What the author fills in.
+class PostInput implements Validated {
+    function __construct(public string title = "", public string body = "", public bool publish = false) {}
+
+    function validate(Errors errors): void {
+        errors->required("title", this->title);
+        errors->length("title", this->title, 1, 200);
+        errors->required("body", this->body);
+        errors->length("body", this->body, 1, 100000);
+    }
+}
+
+// What a reader fills in.
+class CommentInput implements Validated {
+    function __construct(public string name = "", public string body = "") {}
+
+    function validate(Errors errors): void {
+        errors->required("name", this->name);
+        errors->length("name", this->name, 1, 50);
+        errors->required("body", this->body);
+        errors->length("body", this->body, 1, 2000);
+    }
+}
+
+// "Hello, World!" is "hello-world" in a URL.
+function slugify(string title): string {
+    string slug = trim(preg_replace(strtolower(title), "/[^\\p{L}\\p{N}]+/u", "-"), "-");
+    return slug == "" ? "post" : slug;
+}
+
+class Posts {
+    const string COLUMNS = "id, slug, title, body, published, (SELECT COUNT(*) FROM comments WHERE post_id = posts.id) AS comments";
+
+    function __construct(private Database db) {
+        db->execute("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, published INTEGER)");
+        db->execute("CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY, post_id INTEGER NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, written INTEGER NOT NULL)");
+        db->execute("CREATE INDEX IF NOT EXISTS comments_post ON comments (post_id)");
+    }
+
+    // A page of the published posts, newest first.
+    function published(int page, int size): Post[] {
+        return this->db->queryAs(f"SELECT {self::COLUMNS} FROM posts WHERE published IS NOT NULL ORDER BY published DESC, id DESC LIMIT ? OFFSET ?",
+            size, (page - 1) * size);
+    }
+
+    function countPublished(): int {
+        return this->db->queryOne("SELECT COUNT(*) AS n FROM posts WHERE published IS NOT NULL")?->getInt("n") ?? 0;
+    }
+
+    // Every post, drafts first.
+    function all(): Post[] {
+        return this->db->queryAs(f"SELECT {self::COLUMNS} FROM posts ORDER BY published IS NOT NULL, published DESC, id DESC");
+    }
+
+    function find(int id): ?Post {
+        return this->db->queryOneAs(f"SELECT {self::COLUMNS} FROM posts WHERE id = ?", id);
+    }
+
+    function findBySlug(string slug): ?Post {
+        return this->db->queryOneAs(f"SELECT {self::COLUMNS} FROM posts WHERE slug = ?", slug);
+    }
+
+    function add(PostInput input): Post {
+        string slug = slugify(input->title);
+        string free = slug;
+        for (int n = 2; this->findBySlug(free) != null; n++) {
+            free = f"{slug}-{n}";
+        }
+        ?int published = input->publish ? time() : null;
+        this->db->execute("INSERT INTO posts (slug, title, body, published) VALUES (?, ?, ?, ?)", free,
+            trim(input->title),
+            input->body, published);
+        return this->find(this->db->lastInsertId()) ?? throw new LogicException("the new post is gone");
+    }
+
+    // Keeps the post's URL, and the date of one that's published already.
+    function change(Post post, PostInput input): void {
+        ?int published = input->publish ? post->published ?? time() : null;
+        this->db->execute("UPDATE posts SET title = ?, body = ?, published = ? WHERE id = ?",
+            trim(input->title), input->body,
+            published, post->id);
+    }
+
+    function remove(Post post): void {
+        this->db->transaction(function(): void {
+            this->db->execute("DELETE FROM comments WHERE post_id = ?", post->id);
+            this->db->execute("DELETE FROM posts WHERE id = ?", post->id);
+        });
+    }
+
+    function comments(Post post): Comment[] {
+        return this->db->queryAs("SELECT id, name, body, written FROM comments WHERE post_id = ? ORDER BY id",
+            post->id);
+    }
+
+    function addComment(Post post, CommentInput input): void {
+        this->db->execute("INSERT INTO comments (post_id, name, body, written) VALUES (?, ?, ?, ?)", post->id,
+            trim(input->name), trim(input->body), time());
+    }
+
+    function removeComment(Post post, int id): void {
+        this->db->execute("DELETE FROM comments WHERE id = ? AND post_id = ?", id, post->id);
+    }
+}

@@ -1,0 +1,15 @@
+// Serves the blog on port 8080, with its data in ./blog.db. Run it in this
+// folder, with the password to log in with:
+//
+//   BLOG_PASSWORD="something long" qiq run main.qiq
+import bcrypt_hash from "std/crypto";
+import exit, getenv from "std/os";
+import Database from "std/sql";
+import blog_app from "./blog";
+
+string password = getenv("BLOG_PASSWORD") ?? "";
+if (len(password) < 8) {
+    println("Set BLOG_PASSWORD to the password to log in with, 8 characters or more.");
+    exit(1);
+}
+blog_app(Database::open("sqlite:blog.db"), bcrypt_hash(password))->serve("127.0.0.1:8080");

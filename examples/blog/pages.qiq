@@ -1,0 +1,169 @@
+// The blog's pages, as methods that the routes in blog.qiq name.
+import Context, HttpError from "github.com/qiq-dev/qiqlet";
+import Sessions from "github.com/qiq-dev/qiqlet/sessions";
+import Errors, validate from "github.com/qiq-dev/qiqlet/validation";
+import bcrypt_verify from "std/crypto";
+import max from "std/math";
+import CommentInput, Post, PostInput, Posts from "./posts";
+import render_admin from "./templates/admin";
+import render_edit from "./templates/edit";
+import render_error from "./templates/error";
+import render_feed from "./templates/feed";
+import render_home from "./templates/home";
+import render_login from "./templates/login";
+import render_post from "./templates/post";
+import Visitor from "./visitor";
+
+// What everyone can see.
+class ReaderPages {
+    const int PAGE_SIZE = 5;
+
+    function __construct(private Posts posts, private Sessions<Visitor> sessions) {}
+
+    function home(Context c): void {
+        int pages = max(1, (this->posts->countPublished() + self::PAGE_SIZE - 1) / self::PAGE_SIZE);
+        int page = c->intQuery("page", 1);
+        if (page < 1 || page > pages) {
+            throw new HttpError(404);
+        }
+        Visitor visitor = this->sessions->get(c);
+        c->html(render_home(this->posts->published(page, self::PAGE_SIZE), page, pages, visitor,
+            visitor->takeNotice()));
+    }
+
+    function post(Context c): void {
+        this->show(c, this->find(c), new CommentInput(), new Errors());
+    }
+
+    function comment(Context c): void {
+        Post post = this->find(c);
+        CommentInput input = new CommentInput(c->form("name") ?? "", c->form("body") ?? "");
+        Errors errors = validate(input);
+        if (errors->any()) {
+            c->status(422);
+            this->show(c, post, input, errors);
+            return;
+        }
+        this->posts->addComment(post, input);
+        this->sessions->get(c)->notice = "Thanks for your comment";
+        c->redirect(post->url());
+    }
+
+    function feed(Context c): void {
+        string site = f"{c->request->scheme}://{c->request->header("Host") ?? "localhost"}";
+        c->header("Content-Type", "application/rss+xml; charset=utf-8");
+        c->response->write(render_feed(this->posts->published(1, 20), site));
+    }
+
+    function error(Context c, HttpError e): void {
+        c->html(render_error(e->status, e->getMessage(), this->sessions->get(c)));
+    }
+
+    // The post that the URL names. Only the author can see a draft.
+    private function find(Context c): Post {
+        ?Post post = this->posts->findBySlug(c->param("slug"));
+        if (post == null || (post->published == null && !this->sessions->get(c)->author)) {
+            throw new HttpError(404);
+        }
+        return post;
+    }
+
+    private function show(Context c, Post post, CommentInput input, Errors errors): void {
+        Visitor visitor = this->sessions->get(c);
+        c->html(render_post(post, this->posts->comments(post), input, errors, visitor, visitor->takeNotice()));
+    }
+}
+
+// What only the author can, and logging in.
+class AuthorPages {
+    function __construct(private Posts posts, private Sessions<Visitor> sessions, private string passwordHash) {}
+
+    function loginForm(Context c): void {
+        c->html(render_login("", this->sessions->get(c)));
+    }
+
+    function login(Context c): void {
+        if (!bcrypt_verify(c->form("password") ?? "", this->passwordHash)) {
+            c->status(422)->html(render_login("That's not the password", this->sessions->get(c)));
+            return;
+        }
+        this->sessions->renew(c);
+        this->sessions->get(c)->author = true;
+        c->redirect("/admin");
+    }
+
+    function logout(Context c): void {
+        this->sessions->end(c);
+        c->redirect("/");
+    }
+
+    // Middleware for everything under /admin.
+    function requireLogin(Context c, function(): void next): void {
+        if (!this->sessions->get(c)->author) {
+            c->redirect("/login");
+            return;
+        }
+        next();
+    }
+
+    function list(Context c): void {
+        Visitor visitor = this->sessions->get(c);
+        c->html(render_admin(this->posts->all(), visitor, visitor->takeNotice()));
+    }
+
+    function newForm(Context c): void {
+        c->html(render_edit(null, new PostInput(), new Errors(), this->sessions->get(c)));
+    }
+
+    function add(Context c): void {
+        PostInput input = this->input(c);
+        Errors errors = validate(input);
+        if (errors->any()) {
+            c->status(422)->html(render_edit(null, input, errors, this->sessions->get(c)));
+            return;
+        }
+        this->done(c, "Saved", this->posts->add(input)->url());
+    }
+
+    function editForm(Context c): void {
+        Post post = this->find(c);
+        PostInput input = new PostInput(post->title, post->body, post->published != null);
+        c->html(render_edit(post, input, new Errors(), this->sessions->get(c)));
+    }
+
+    function change(Context c): void {
+        Post post = this->find(c);
+        PostInput input = this->input(c);
+        Errors errors = validate(input);
+        if (errors->any()) {
+            c->status(422)->html(render_edit(post, input, errors, this->sessions->get(c)));
+            return;
+        }
+        this->posts->change(post, input);
+        this->done(c, "Saved", post->url());
+    }
+
+    function remove(Context c): void {
+        this->posts->remove(this->find(c));
+        this->done(c, "Deleted", "/admin");
+    }
+
+    function removeComment(Context c): void {
+        Post post = this->find(c);
+        this->posts->removeComment(post, c->intParam("comment"));
+        this->done(c, "Comment deleted", post->url());
+    }
+
+    private function input(Context c): PostInput {
+        return new PostInput(c->form("title") ?? "", c->form("body") ?? "", c->form("publish") != null);
+    }
+
+    private function find(Context c): Post {
+        return this->posts->find(c->intParam("id")) ?? throw new HttpError(404);
+    }
+
+    private function done(Context c, string notice, string url): void {
+        this->sessions->get(c)->notice = notice;
+        c->redirect(url);
+    }
+}

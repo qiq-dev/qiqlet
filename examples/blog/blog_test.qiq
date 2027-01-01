@@ -1,0 +1,137 @@
+import Test from "std/testing";
+import bcrypt_hash from "std/crypto";
+import Database from "std/sql";
+import TestClient, TestResponse from "github.com/qiq-dev/qiqlet/testing";
+import App from "github.com/qiq-dev/qiqlet";
+import blog_app from "./blog";
+import slugify from "./posts";
+
+function new_blog(): App {
+    return blog_app(Database::open("sqlite::memory:"), bcrypt_hash("secret", 4));
+}
+
+function author_of(App app): TestClient {
+    TestClient client = new TestClient(app);
+    client->post("/login", {"password" => "secret"});
+    return client;
+}
+
+function has(Test t, TestResponse r, string text): void {
+    t->isTrue(str_contains(r->text(), text), f"no '{text}' in: {r->text()}");
+}
+
+function lacks(Test t, TestResponse r, string text): void {
+    t->isFalse(str_contains(r->text(), text), f"'{text}' in: {r->text()}");
+}
+
+function test_writing(Test t): void {
+    App app = new_blog();
+    TestClient author = author_of(app);
+    TestClient reader = new TestClient(app);
+    has(t, reader->get("/"), "No posts yet");
+
+    map[string, string] post = {"title" => "Hello, <World>!", "body" => "First & \"best\"\nline\r\n\r\nSecond"};
+    TestResponse made = author->post("/admin/new", post);
+    t->equal(made->header("Location"), "/posts/hello-world");
+    // A draft is the author's alone.
+    TestResponse draft = author->get("/posts/hello-world");
+    has(t, draft, "Saved");
+    has(t, draft, "Draft");
+    lacks(t, author->get("/posts/hello-world"), "Saved");
+    t->equal(reader->get("/posts/hello-world")->status, 404);
+    t->equal(reader->post("/posts/hello-world/comments", {"name" => "a", "body" => "b"})->status, 404);
+    lacks(t, reader->get("/"), "World");
+    lacks(t, reader->get("/feed.xml"), "World");
+
+    post["publish"] = "yes";
+    author->post("/admin/posts/1", post);
+    TestResponse shown = reader->get("/posts/hello-world");
+    has(t, shown, "<h1>Hello, &lt;World&gt;!</h1>");
+    has(t, shown, "<p>First &amp; &quot;best&quot;<br>\nline</p>");
+    has(t, shown, "<p>Second</p>");
+    lacks(t, shown, "Edit");
+    has(t, reader->get("/"), "0 comments");
+    has(t, reader->get("/feed.xml"), "<link>http://localhost/posts/hello-world</link>");
+
+    TestResponse accents = author->post("/admin/new", {"title" => "Café", "body" => "x", "publish" => "yes"});
+    t->equal(accents->header("Location"), "/posts/caf%C3%A9");
+    has(t, reader->get("/posts/caf%C3%A9"), "<h1>Café</h1>");
+
+    // The same title again, and mistakes.
+    t->equal(author->post("/admin/new", post)->header("Location"), "/posts/hello-world-2");
+    TestResponse wrong = author->post("/admin/new", {"title" => " ", "body" => "kept"});
+    t->equal(wrong->status, 422);
+    has(t, wrong, "This is required");
+    has(t, wrong, ">kept</textarea>");
+    t->equal(author->get("/admin/posts/99")->status, 404);
+
+    author->post("/admin/posts/1/delete");
+    t->equal(reader->get("/posts/hello-world")->status, 404);
+    t->equal(reader->get("/posts/hello-world-2")->status, 200);
+}
+
+function test_comments(Test t): void {
+    App app = new_blog();
+    TestClient author = author_of(app);
+    author->post("/admin/new", {"title" => "A", "body" => "a", "publish" => "yes"});
+    author->post("/admin/new", {"title" => "B", "body" => "b", "publish" => "yes"});
+    TestClient reader = new TestClient(app);
+    TestResponse wrong = reader->post("/posts/a/comments", {"name" => "\"Bo\"", "body" => ""});
+    t->equal(wrong->status, 422);
+    has(t, wrong, "value=\"&quot;Bo&quot;\"");
+    t->equal(reader->post("/posts/a/comments", {"name" => "Bo", "body" => "<script>"})->header("Location"), "/posts/a");
+    TestResponse shown = reader->get("/posts/a");
+    has(t, shown, "Thanks for your comment");
+    has(t, shown, "&lt;script&gt;");
+    lacks(t, shown, "Delete comment");
+    has(t, reader->get("/"), "1 comment<");
+
+    // Only the author can delete it, and only from its own post.
+    t->equal(reader->post("/admin/posts/1/comments/1/delete")->header("Location"), "/login");
+    author->post("/admin/posts/2/comments/1/delete");
+    has(t, reader->get("/posts/a"), "&lt;script&gt;");
+    author->post("/admin/posts/1/comments/1/delete");
+    lacks(t, reader->get("/posts/a"), "&lt;script&gt;");
+}
+
+function test_login(Test t): void {
+    App app = new_blog();
+    TestClient client = new TestClient(app);
+    foreach (["/admin", "/admin/new", "/admin/posts/1"] as url) {
+        t->equal(client->get(url)->header("Location"), "/login");
+    }
+    t->equal(client->post("/admin/new", {"title" => "x", "body" => "x"})->header("Location"), "/login");
+    t->equal(client->post("/login", {"password" => "wrong"})->status, 422);
+    t->equal(client->get("/admin")->status, 302);
+    t->equal(client->post("/login", {"password" => "secret"})->header("Location"), "/admin");
+    t->equal(client->get("/admin")->status, 200);
+    client->headers["Sec-Fetch-Site"] = "cross-site";
+    t->equal(client->post("/logout")->status, 403);
+    client->headers["Sec-Fetch-Site"] = "same-origin";
+    client->post("/logout");
+    t->equal(client->get("/admin")->status, 302);
+}
+
+function test_pages(Test t): void {
+    App app = new_blog();
+    TestClient author = author_of(app);
+    for (int n = 1; n <= 6; n++) {
+        author->post("/admin/new", {"title" => f"Post {n}", "body" => "text", "publish" => "yes"});
+    }
+    TestClient reader = new TestClient(app);
+    TestResponse first = reader->get("/");
+    has(t, first, "Post 6");
+    lacks(t, first, "Post 1<");
+    has(t, first, "Page 1 of 2");
+    has(t, reader->get("/?page=2"), "Post 1<");
+    t->equal(reader->get("/?page=3")->status, 404);
+    TestResponse none = reader->get("/nope");
+    t->equal(none->status, 404);
+    has(t, none, "no such page here");
+}
+
+function test_slugs(Test t): void {
+    t->equal(slugify("  Hello, World! "), "hello-world");
+    t->equal(slugify("Café 99%"), "café-99");
+    t->equal(slugify("?!"), "post");
+}
