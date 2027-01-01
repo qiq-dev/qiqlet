@@ -372,7 +372,7 @@ app->serve("127.0.0.1:8080", trustProxy: true, concurrency: 100);
 ```
 
 - There's a process for each CPU, or `workers` of them, each handling `concurrency` requests at a time (one by default). More suits handlers that wait for a database or another service.
-- Put nginx or Caddy in front for HTTPS, and set `trustProxy` so the client's address is right.
+- Put nginx or Caddy in front for HTTPS, and set `trustProxy` so the client's address is right. [DEPLOY.md](DEPLOY.md) shows how to put an app on a server, step by step.
 - `log: false` turns off the line written for each request.
 - `app->handler()` is the app as a handler for `std/net/http/server`, for example to compress responses with `http_gzip`.
 
@@ -397,6 +397,6 @@ cd examples/blog
 BLOG_PASSWORD="something long" qiq run main.qiq    # then log in at localhost:8080/login
 ```
 
-Its stylesheet is inside the program, so `qiq build main.qiq -o blog` makes one file that you can copy to a server and run.
+Its stylesheet is inside the program, so `qiq build main.qiq -o blog` makes one file that you can copy to a server and run. [DEPLOY.md](DEPLOY.md) does that.
 
 After changing one of its templates, run `wisp build templates` there.

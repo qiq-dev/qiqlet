@@ -12,4 +12,5 @@ if (len(password) < 8) {
     println("Set BLOG_PASSWORD to the password to log in with, 8 characters or more.");
     exit(1);
 }
-blog_app(Database::open("sqlite:blog.db"), bcrypt_hash(password))->serve("127.0.0.1:8080");
+// Only this computer can connect, so what says it's a proxy is one (see DEPLOY.md).
+blog_app(Database::open("sqlite:blog.db"), bcrypt_hash(password))->serve("127.0.0.1:8080", trustProxy: true);
