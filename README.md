@@ -38,7 +38,10 @@ $ curl localhost:8080/api/users -H "Content-Type: application/json" -d '{"name":
 
 ## Install
 
+In your project's folder:
+
 ```sh
+qiq mod init example.com/app    # if it has no qiq.mod yet
 qiq get github.com/qiq-dev/qiqlet
 ```
 
