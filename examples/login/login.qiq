@@ -1,6 +1,7 @@
 // A page that needs a login: accounts with hashed passwords, a session, and
 // forms that other sites can't submit. main.qiq serves it.
 import App, Context, Group, csrf_protection from "github.com/qiq-dev/qiqlet";
+import Limiter from "github.com/qiq-dev/qiqlet/limits";
 import DatabaseStore, Sessions from "github.com/qiq-dev/qiqlet/sessions";
 import bcrypt_hash, bcrypt_verify from "std/crypto";
 import Database from "std/sql";
@@ -39,7 +40,7 @@ class Accounts {
 
 // The pages, as methods that the routes below name.
 class Pages {
-    function __construct(private Accounts accounts, private Sessions<Visitor> sessions) {}
+    function __construct(private Accounts accounts, private Sessions<Visitor> sessions, private Limiter logins) {}
 
     function home(Context c): void {
         Visitor visitor = this->sessions->get(c);
@@ -55,6 +56,7 @@ class Pages {
     }
 
     function login(Context c): void {
+        this->logins->attempt(c);
         string name = c->form("name") ?? "";
         if (!this->accounts->check(name, c->form("password") ?? "")) {
             c->status(422)->html(login_page("Wrong name or password"));
@@ -96,7 +98,8 @@ private function login_page(string notice): string {
 }
 
 function login_app(Database db, Accounts accounts): App {
-    Pages pages = new Pages(accounts, new Sessions<Visitor>(new DatabaseStore(db)));
+    Pages pages = new Pages(accounts, new Sessions<Visitor>(new DatabaseStore(db)),
+        new Limiter(db, "login", 10, 900));
     App app = new App();
     app->use(csrf_protection());
     app->get("/login", pages->loginForm);

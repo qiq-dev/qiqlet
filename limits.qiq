@@ -1,0 +1,105 @@
+// Limits on how often something can be tried, such as logging in:
+//
+//   Limiter logins = new Limiter(db, "login", 10, 900);    // 10 in 15 minutes
+//   logins->attempt(c);    // in the handler, before checking the password
+//
+// The counts are in a database table, so every worker and server that uses
+// the same database shares them.
+import hash from "std/crypto";
+import max, random_int from "std/math";
+import preg_test from "std/regex";
+import Database from "std/sql";
+import time from "std/time";
+import Context, HttpError from "./qiqlet";
+
+final class Limiter {
+    private Database db;
+    private string name;
+    private int attempts;
+    private int seconds;
+    private string table;
+
+    // Allows `attempts` for each client in `seconds`, which start with its
+    // first. `name` tells this limit from others in the same table.
+    function __construct(Database db, string name, int attempts, int seconds, string table = "limits") {
+        if (attempts < 1 || seconds < 1) {
+            throw new InvalidArgumentException("Limiter: attempts and seconds must be at least 1");
+        }
+        if (!preg_test(table, "/^[A-Za-z_][A-Za-z0-9_]*$/")) {
+            throw new InvalidArgumentException(f"Limiter: '{table}' isn't a table name");
+        }
+        this->db = db;
+        this->name = name;
+        this->attempts = attempts;
+        this->seconds = seconds;
+        this->table = table;
+        db->execute(f"CREATE TABLE IF NOT EXISTS {table} (id VARCHAR(64) NOT NULL PRIMARY KEY, expires BIGINT NOT NULL, attempts BIGINT NOT NULL)");
+    }
+
+    // Counts an attempt, and replies with a 429 if it's one too many. Call it
+    // before doing what's limited, so that many requests at once can't all
+    // get in. Each client has a count of its own, by its address, or by `key`
+    // if you give one, such as the name of an account.
+    function attempt(Context c, ?string key = null): void {
+        int wait = this->count(key ?? c->clientNetwork());
+        if (wait > 0) {
+            c->header("Retry-After", to_string(wait));
+            int minutes = (wait + 59) / 60;
+            throw new HttpError(429,
+                f"too many attempts, try again in {minutes} {minutes == 1 ? "minute" : "minutes"}");
+        }
+    }
+
+    // Forgets a client's attempts. For logging in, only do this if there's one
+    // account: otherwise someone could guess at another's password, and log in
+    // to their own now and then to start again.
+    function forget(Context c, ?string key = null): void {
+        this->db->execute(f"DELETE FROM {this->table} WHERE id = ?", this->id(key ?? c->clientNetwork()));
+    }
+
+    // Middleware that counts every request to its routes as an attempt:
+    // `api->use(limiter->middleware)`.
+    function middleware(Context c, function(): void next): void {
+        this->attempt(c);
+        next();
+    }
+
+    // Deletes the counts that have run out. New ones do it now and then.
+    function removeExpired(): void {
+        this->db->execute(f"DELETE FROM {this->table} WHERE expires <= ?", time());
+    }
+
+    // Counts an attempt. Returns 0, or how many seconds to wait if it's one
+    // too many.
+    private function count(string key): int {
+        string id = this->id(key);
+        int now = time();
+        // The database adds one itself, so no two requests get the same count.
+        string add = f"UPDATE {this->table} SET attempts = attempts + 1 WHERE id = ? AND expires > ?";
+        if (this->db->execute(add, id, now) == 0) {
+            if (random_int(1, 100) == 1) {
+                this->removeExpired();
+            }
+            this->db->execute(f"DELETE FROM {this->table} WHERE id = ? AND expires <= ?", id, now);
+            try {
+                this->db->execute(f"INSERT INTO {this->table} (id, expires, attempts) VALUES (?, ?, 1)", id,
+                    now + this->seconds);
+            } catch (DatabaseException e) {
+                // Another request made it first. Anything else fails again.
+                if (this->db->execute(add, id, now) == 0) {
+                    throw e;
+                }
+            }
+        }
+        row = this->db->queryOne(f"SELECT attempts, expires FROM {this->table} WHERE id = ?", id);
+        if (row == null || row->getInt("attempts") <= this->attempts) {
+            return 0;
+        }
+        return max(1, row->getInt("expires") - now);
+    }
+
+    // A hash, so the table has no addresses or names.
+    private function id(string key): string {
+        return hash(f"{this->name}:{key}", "sha256");
+    }
+}

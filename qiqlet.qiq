@@ -12,6 +12,7 @@
 // An App has routes for pages, an Api typed ones for JSON. Both are Routes,
 // which have a path prefix, middleware, and groups of their own.
 import File from "std/file";
+import max from "std/math";
 import preg_test from "std/regex";
 import Request, ResponseWriter, Router, UploadedFile, http_file_server, http_log, http_serve, http_strip_prefix
     from "std/net/http/server";
@@ -112,6 +113,34 @@ final class Context {
 
     function cookie(string name): ?string {
         return this->request->cookie(name);
+    }
+
+    // The client's IP address. Behind a proxy, that's the proxy's own unless
+    // the app is served with trustProxy.
+    function clientAddress(): string {
+        string address = this->request->remoteAddress;
+        // "[::1]:5000", "127.0.0.1:5000", or from a proxy, without a port.
+        if (str_starts_with(address, "[")) {
+            return substr(address, 1, max(0, strpos(address, "]") - 1));
+        }
+        string[] parts = explode(address, ":");
+        return len(parts) == 2 ? parts[0] : address;
+    }
+
+    // What to count a client's requests by: its address, or for IPv6 the
+    // network it's in, since one client has all of that network's addresses.
+    function clientNetwork(): string {
+        string address = this->clientAddress();
+        if (!str_contains(address, ":") || str_contains(address, ".")) {
+            return address;
+        }
+        string[] halves = explode(address, "::");
+        string[] groups = halves[0] == "" ? [] : explode(halves[0], ":");
+        while (len(groups) < 4) {
+            array_push(groups, "0");
+        }
+        // Without a "::" in the first four, what's after it doesn't matter.
+        return implode(array_slice(groups, 0, 4), ":") + "::/64";
     }
 
     // Sets the response's status, for `c->status(201)->json(user)`.

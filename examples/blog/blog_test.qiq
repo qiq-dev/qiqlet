@@ -112,6 +112,16 @@ function test_login(Test t): void {
     t->equal(client->get("/admin")->status, 302);
 }
 
+function test_login_limit(Test t): void {
+    TestClient client = new TestClient(new_blog());
+    for (int n = 1; n <= 10; n++) {
+        t->equal(client->post("/login", {"password" => f"guess {n}"})->status, 422);
+    }
+    TestResponse refused = client->post("/login", {"password" => "secret"});
+    t->equal(refused->status, 429);
+    has(t, refused, "too many attempts, try again in 15 minutes");
+}
+
 function test_pages(Test t): void {
     App app = new_blog();
     TestClient author = author_of(app);

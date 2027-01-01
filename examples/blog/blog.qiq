@@ -1,6 +1,7 @@
 // A small blog: posts with drafts, comments, a feed, and an author who logs
 // in to write. main.qiq serves it.
 import App, Group, csrf_protection from "github.com/qiq-dev/qiqlet";
+import Limiter from "github.com/qiq-dev/qiqlet/limits";
 import DatabaseStore, Sessions from "github.com/qiq-dev/qiqlet/sessions";
 import Database from "std/sql";
 import AuthorPages, ReaderPages from "./pages";
@@ -11,7 +12,7 @@ function blog_app(Database db, string passwordHash): App {
     Posts posts = new Posts(db);
     Sessions<Visitor> sessions = new Sessions<Visitor>(new DatabaseStore(db));
     ReaderPages reader = new ReaderPages(posts, sessions);
-    AuthorPages author = new AuthorPages(posts, sessions, passwordHash);
+    AuthorPages author = new AuthorPages(posts, sessions, new Limiter(db, "login", 10, 900), passwordHash);
 
     App app = new App();
     app->use(csrf_protection());

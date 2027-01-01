@@ -1,0 +1,83 @@
+import Test from "std/testing";
+import Request, ResponseWriter from "std/net/http/server";
+import Database from "std/sql";
+import sleep from "std/time";
+import Limiter from "./limits";
+import App, Context, Group from "./qiqlet";
+import TestClient, TestResponse from "./testing";
+
+function client_at(string address): Context {
+    return new Context(new Request("GET", "/", "", "HTTP/1.1", {}, [], address), new ResponseWriter());
+}
+
+function test_client_address(Test t): void {
+    map[string, string] addresses = {
+        "127.0.0.1:5000" => "127.0.0.1 127.0.0.1",
+        "203.0.113.9" => "203.0.113.9 203.0.113.9",
+        "[::1]:5000" => "::1 0:0:0:0::/64",
+        "2001:db8:1:2:3:4:5:6" => "2001:db8:1:2:3:4:5:6 2001:db8:1:2::/64",
+        "[2001:db8::7]:443" => "2001:db8::7 2001:db8:0:0::/64",
+        "::ffff:203.0.113.9" => "::ffff:203.0.113.9 ::ffff:203.0.113.9",
+        "unix" => "unix unix",
+        "[" => " ",
+        "" => " "
+    };
+    foreach (addresses as remote => expected) {
+        Context c = client_at(remote);
+        t->equal(c->clientAddress() + " " + c->clientNetwork(), expected);
+    }
+}
+
+function test_limits(Test t): void {
+    Database db = Database::open("sqlite::memory:");
+    Limiter logins = new Limiter(db, "login", 3, 120);
+    App app = new App();
+    app->post("/login", function(Context c): void {
+        logins->attempt(c);
+        if (c->form("password") == "right") {
+            logins->forget(c);
+        }
+        c->text("checked");
+    });
+    TestClient client = new TestClient(app);
+    for (int i = 0; i < 3; i++) {
+        t->equal(client->post("/login")->status, 200);
+    }
+    TestResponse refused = client->post("/login", {"password" => "right"});
+    t->equal(refused->status, 429);
+    t->equal(refused->text(), "429 too many attempts, try again in 2 minutes\n");
+    int wait = to_int(refused->header("Retry-After") ?? "0");
+    t->isTrue(wait > 100 && wait <= 120);
+    // Another client, another limit, and another key have counts of their own.
+    logins->attempt(client_at("10.0.0.9:1"));
+    new Limiter(db, "other", 1, 60)->attempt(client_at("127.0.0.1:2"));
+    logins->attempt(client_at("127.0.0.1:2"), "ada");
+    t->throws(fn() => logins->attempt(client_at("127.0.0.1:999")), "HttpError");
+    // The table doesn't say who.
+    t->equal(db->queryOne("SELECT id FROM limits WHERE id LIKE '%127%'"), null);
+
+    logins->forget(client_at("127.0.0.1:3"));
+    client->post("/login");
+    client->post("/login");
+    t->equal(client->post("/login", {"password" => "right"})->status, 200);
+    t->equal(client->post("/login")->status, 200);
+}
+
+function test_limits_run_out(Test t): void {
+    Database db = Database::open("sqlite::memory:");
+    Limiter limiter = new Limiter(db, "api", 1, 1, "counts");
+    App app = new App();
+    Group group = app->group("/g");
+    group->use(limiter->middleware);
+    group->get("/", fn(Context c) => c->text("ok"));
+    TestClient client = new TestClient(app);
+    t->equal(client->get("/g")->status, 200);
+    t->equal(client->get("/g")->status, 429);
+    sleep(2.1);
+    t->equal(client->get("/g")->status, 200);
+    sleep(2.1);
+    limiter->removeExpired();
+    t->equal(len(db->query("SELECT id FROM counts")), 0);
+    t->throws(fn() => new Limiter(db, "x", 0, 1), "InvalidArgumentException");
+    t->throws(fn() => new Limiter(db, "x", 1, 1, "a b"), "InvalidArgumentException");
+}

@@ -272,6 +272,28 @@ Your forms need no hidden tokens. Browsers say where a request comes from, in th
 - A request with neither header is let through, since it's from a program such as curl, or a browser from before 2020 or so.
 - If a proxy is in front, it must pass on the `Host` header. nginx needs `proxy_set_header Host $host;`.
 
+## Limiting attempts
+
+Without a limit, someone can guess at passwords all day. A `Limiter` counts attempts by the client's address, and replies with a 429 after too many:
+
+```qiq
+import Limiter from "github.com/qiq-dev/qiqlet/limits";
+
+Limiter logins = new Limiter(db, "login", 10, 900);    // 10 in 15 minutes
+
+app->post("/login", function(Context c): void {
+    logins->attempt(c);    // before checking the password
+    log_in(c);
+});
+```
+
+- The counts are in a database table, `limits`, which it creates, so every worker and server shares them.
+- `attempt(c, key)` counts by a key of yours instead. Don't use only an account's name for logins, since anyone could then lock that account out.
+- `api->use(limiter->middleware)` limits every request to a group or an API. Each one writes to the database.
+- Behind a proxy, serve with `trustProxy: true`. Otherwise every client has the proxy's address, and they all share one count.
+
+`c->clientAddress()` is the address on its own.
+
 ## Errors
 
 Throw an `HttpError` to reply with an error, from a handler, middleware, or anything they call:

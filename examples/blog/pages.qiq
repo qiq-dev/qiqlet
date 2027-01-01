@@ -1,5 +1,6 @@
 // The blog's pages, as methods that the routes in blog.qiq name.
 import Context, HttpError from "github.com/qiq-dev/qiqlet";
+import Limiter from "github.com/qiq-dev/qiqlet/limits";
 import Sessions from "github.com/qiq-dev/qiqlet/sessions";
 import Errors, validate from "github.com/qiq-dev/qiqlet/validation";
 import bcrypt_verify from "std/crypto";
@@ -76,17 +77,20 @@ class ReaderPages {
 
 // What only the author can, and logging in.
 class AuthorPages {
-    function __construct(private Posts posts, private Sessions<Visitor> sessions, private string passwordHash) {}
+    function __construct(private Posts posts, private Sessions<Visitor> sessions, private Limiter logins,
+        private string passwordHash) {}
 
     function loginForm(Context c): void {
         c->html(render_login("", this->sessions->get(c)));
     }
 
     function login(Context c): void {
+        this->logins->attempt(c);
         if (!bcrypt_verify(c->form("password") ?? "", this->passwordHash)) {
             c->status(422)->html(render_login("That's not the password", this->sessions->get(c)));
             return;
         }
+        this->logins->forget(c);
         this->sessions->renew(c);
         this->sessions->get(c)->author = true;
         c->redirect("/admin");
