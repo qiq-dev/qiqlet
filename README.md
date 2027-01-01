@@ -36,14 +36,18 @@ $ curl localhost:8080/api/users -H "Content-Type: application/json" -d '{"name":
 
 `qiq build` turns an app into one program with the server inside, so there's nothing else to install where it runs.
 
-## Install
+## Start an app
 
-In your project's folder:
+In an empty folder:
 
 ```sh
-qiq mod init example.com/app    # if it has no qiq.mod yet
+qiq mod init example.com/app
 qiq get github.com/qiq-dev/qiqlet
+qiq run github.com/qiq-dev/qiqlet/cmd/qiqlet new
+qiq run main.qiq    # then open http://127.0.0.1:8080
 ```
+
+`new` writes a small guestbook to change into your own app: a page with a form, a database, a stylesheet, and tests. It never writes over a file. To start from nothing, or add qiqlet to a project you have, leave out that line.
 
 It needs qiq 1.5 or later.
 

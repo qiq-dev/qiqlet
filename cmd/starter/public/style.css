@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; }
+body { max-width: 36rem; margin: 0 auto; padding: 1rem 1rem 4rem; font: 1.0625rem/1.6 system-ui, sans-serif; overflow-wrap: break-word; }
+form, label { display: grid; gap: .25rem; }
+form { gap: .75rem; margin-bottom: 2rem; }
+input, textarea, button { padding: .5rem; border: 1px solid GrayText; border-radius: 4px; font: inherit; }
+button { justify-self: start; padding: .5rem 1rem; cursor: pointer; }
+article { padding: .75rem 0; border-top: 1px solid GrayText; }
+article h2, article p, .error { margin: 0; }
+article h2 { font-size: 1.0625rem; }
+.error { color: light-dark(#a3261b, #ff9a8f); }

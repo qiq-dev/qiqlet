@@ -1,0 +1,29 @@
+// The app's pages.
+import embed_files from "std/file";
+import Database from "std/sql";
+import App, Context, csrf_protection from "github.com/qiq-dev/qiqlet";
+import Form from "github.com/qiq-dev/qiqlet/forms";
+import Entries, NewEntry from "./entries";
+import render_home from "./templates/home";
+
+function guestbook(Database db): App {
+    Entries entries = new Entries(db);
+    App app = new App();
+    app->use(csrf_protection());
+    app->embedded("/static", embed_files("public"));
+
+    app->get("/", fn(Context c) => c->html(render_home(entries->latest(), new Form<NewEntry>())));
+
+    app->post("/", function(Context c): void {
+        Form<NewEntry> form = new Form<NewEntry>();
+        ?NewEntry entry = form->read(c);
+        if (entry == null) {
+            // The page again, with what was typed and what's wrong with it.
+            c->status(422)->html(render_home(entries->latest(), form));
+            return;
+        }
+        entries->add(entry);
+        c->redirect("/");
+    });
+    return app;
+}

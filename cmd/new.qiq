@@ -1,0 +1,88 @@
+// What `qiqlet new` does: writes a small app to start from.
+import basename, dirname, embed_files, EmbeddedFiles, file_exists, file_get_contents, file_put_bytes,
+    file_put_contents, is_file, mkdir, path_join, realpath from "std/file";
+import exec, ProcessResult from "std/os";
+import preg_replace from "std/regex";
+
+// Writes the app's files to `directory`, which is made if there's none.
+// Returns their names. Throws RuntimeException, having written nothing, if
+// any of them is there already.
+function write_starter(string directory): string[] {
+    EmbeddedFiles files = embed_files("starter");
+    map[string, string] targets = {};
+    string[] taken = [];
+    foreach (files->paths() as path) {
+        // A name that starts with a dot wouldn't be in the program.
+        string target = path == "gitignore" ? ".gitignore" : path;
+        targets[path] = target;
+        if (file_exists(path_join(directory, target))) {
+            array_push(taken, target);
+        }
+    }
+    if (len(taken) > 0) {
+        throw new RuntimeException(f"{directory} already has {implode(taken, ", ")}; nothing was written");
+    }
+    string[] written = [];
+    foreach (targets as path => target) {
+        string file = path_join(directory, target);
+        mkdir(dirname(file), recursive: true);
+        file_put_bytes(file, files->bytes(path) ?? []);
+        array_push(written, target);
+    }
+    return written;
+}
+
+// The module path for an app in `directory`: its name, in the characters
+// that a module path can have.
+function module_name(string directory): string {
+    string name = trim(preg_replace(strtolower(basename(realpath(directory))), "/[^a-z0-9_]+/", "-"), "-");
+    return name == "" ? "app" : name;
+}
+
+// Makes `directory` a module that requires what the app needs, and names
+// wisp's command, leaving what its qiq.mod already says. Returns what went
+// wrong, or null.
+function set_up_module(string directory): ?string {
+    string file = path_join(directory, "qiq.mod");
+    if (!is_file(file)) {
+        ?string wrong = run_qiq(directory, ["mod", "init", module_name(directory)]);
+        if (wrong != null) {
+            return wrong;
+        }
+    }
+    string before = file_get_contents(file);
+    if (!str_contains(before, "command wisp ")) {
+        file_put_contents(file, "\ncommand wisp github.com/qiq-dev/wisp/cmd/wisp\n", append: true);
+    }
+    string[] get = ["get"];
+    foreach (["github.com/qiq-dev/qiqlet", "github.com/qiq-dev/wisp"] as module) {
+        if (!str_contains(before, module + " v")) {
+            array_push(get, module);
+        }
+    }
+    if (len(get) > 1) {
+        ?string wrong = run_qiq(directory, get);
+        if (wrong != null) {
+            return wrong;
+        }
+    }
+    return null;
+}
+
+// Whether there's a qiq to run.
+function has_qiq(): bool {
+    return run_qiq(".", ["version"]) == null;
+}
+
+private function run_qiq(string directory, string[] arguments): ?string {
+    string[] command = ["qiq"];
+    foreach (arguments as argument) {
+        array_push(command, argument);
+    }
+    try {
+        ProcessResult result = exec(command, cwd: directory);
+        return result->exitCode == 0 ? null : trim(result->stderr);
+    } catch (Exception e) {
+        return e->getMessage();
+    }
+}

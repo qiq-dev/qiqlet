@@ -1,0 +1,5 @@
+# The app's data
+*.db
+*.db-*
+# The built app
+/app

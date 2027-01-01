@@ -1,0 +1,34 @@
+// What people write in the guestbook, and where it's kept.
+import Database from "std/sql";
+import Errors, Validated from "github.com/qiq-dev/qiqlet/validation";
+
+class Entry {
+    function __construct(public int id, public string name, public string message) {}
+}
+
+// What the form fills in, and its rules.
+class NewEntry implements Validated {
+    function __construct(public string name, public string message) {}
+
+    function validate(Errors errors): void {
+        errors->required("name", this->name);
+        errors->length("name", this->name, 1, 50);
+        errors->required("message", this->message);
+        errors->length("message", this->message, 1, 500);
+    }
+}
+
+class Entries {
+    function __construct(private Database db) {
+        db->execute("CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY, name TEXT NOT NULL, message TEXT NOT NULL)");
+    }
+
+    // The latest 50, newest first.
+    function latest(): Entry[] {
+        return this->db->queryAs("SELECT id, name, message FROM entries ORDER BY id DESC LIMIT 50");
+    }
+
+    function add(NewEntry entry): void {
+        this->db->execute("INSERT INTO entries (name, message) VALUES (?, ?)", entry->name, entry->message);
+    }
+}

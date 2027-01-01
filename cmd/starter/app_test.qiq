@@ -1,0 +1,30 @@
+import Database from "std/sql";
+import Test from "std/testing";
+import TestClient, TestResponse from "github.com/qiq-dev/qiqlet/testing";
+import guestbook from "./app";
+
+function new_client(): TestClient {
+    return new TestClient(guestbook(Database::open("sqlite::memory:")));
+}
+
+function test_writing_an_entry(Test t): void {
+    TestClient client = new_client();
+    t->isTrue(str_contains(client->get("/")->text(), "Nobody has written anything yet"));
+    TestResponse saved = client->post("/", {"name" => "Ada", "message" => "Hello <b>there</b>"});
+    t->equal(saved->status, 302);
+    string page = client->get("/")->text();
+    t->isTrue(str_contains(page, "Ada"));
+    // What people write is shown as text, never as HTML.
+    t->isTrue(str_contains(page, "Hello &lt;b&gt;there&lt;/b&gt;"));
+}
+
+function test_mistakes_are_shown(Test t): void {
+    TestResponse page = new_client()->post("/", {"name" => "", "message" => "Kept"});
+    t->equal(page->status, 422);
+    t->isTrue(str_contains(page->text(), "is required"));
+    t->isTrue(str_contains(page->text(), "Kept"));
+}
+
+function test_the_stylesheet(Test t): void {
+    t->equal(new_client()->get("/static/style.css")->status, 200);
+}

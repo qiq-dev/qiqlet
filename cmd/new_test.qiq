@@ -1,0 +1,31 @@
+import file_exists, file_get_contents, file_put_contents, is_file, mkdir, path_join, rmdir, scandir, temp_dir
+    from "std/file";
+import getpid from "std/os";
+import Test from "std/testing";
+import module_name, write_starter from "./new";
+
+function test_write_starter(Test t): void {
+    string root = path_join(temp_dir(), f"qiqlet-new-{getpid()}");
+    string directory = path_join(root, "My Shop!");
+    try {
+        string[] written = write_starter(directory);
+        t->isTrue(in_array(written, ".gitignore"));
+        foreach (written as name) {
+            t->isTrue(is_file(path_join(directory, name)), name);
+        }
+        t->equal(file_get_contents(path_join(directory, "templates/home.qiq")),
+            file_get_contents("starter/templates/home.qiq"));
+        t->isFalse(file_exists(path_join(directory, "gitignore")));
+        t->equal(module_name(directory), "my-shop");
+
+        // It doesn't write over anything, or write only some of the files.
+        string other = path_join(root, "other");
+        mkdir(other);
+        file_put_contents(path_join(other, "main.qiq"), "mine");
+        t->throws(fn() => write_starter(other), "RuntimeException");
+        t->equal(scandir(other), ["main.qiq"]);
+        t->equal(file_get_contents(path_join(other, "main.qiq")), "mine");
+    } finally {
+        rmdir(root, recursive: true);
+    }
+}

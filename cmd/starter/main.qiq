@@ -1,0 +1,8 @@
+// Serves the app at http://127.0.0.1:8080, with its data in ./app.db.
+import Database from "std/sql";
+import guestbook from "./app";
+
+// Only this computer can connect. To put the app online, run it behind a
+// server such as Caddy, which trustProxy is for:
+// https://github.com/qiq-dev/qiqlet/blob/main/DEPLOY.md
+guestbook(Database::open("sqlite:app.db"))->serve("127.0.0.1:8080", trustProxy: true);

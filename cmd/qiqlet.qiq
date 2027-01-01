@@ -1,0 +1,49 @@
+// The qiqlet command, which makes a new app:
+//
+//   qiqlet new [directory]
+import File from "std/file";
+import argv, exit from "std/os";
+import has_qiq, set_up_module, write_starter from "./new";
+
+function usage(): string {
+    return `qiqlet makes web apps with qiq.
+
+Usage:
+  qiqlet new [directory]   write a small app to start from (default: here)
+  qiqlet help              show this help`;
+}
+
+function fail(string message): never {
+    File::stderr()->write(f"qiqlet: {message}\n");
+    exit(1);
+}
+
+string[] args = argv();
+string command = len(args) > 1 ? args[1] : "help";
+if (command == "help" || command == "--help" || command == "-h") {
+    println(usage());
+    exit(0);
+}
+if (command != "new" || len(args) > 3) {
+    fail(f"unknown command\n\n{usage()}");
+}
+string directory = len(args) > 2 ? args[2] : ".";
+if (str_starts_with(directory, "-")) {
+    fail(f"unknown option {directory}\n\n{usage()}");
+}
+if (!has_qiq()) {
+    fail("this needs the qiq command, and it isn't on your PATH; get it from https://github.com/qiq-dev/qiq/releases");
+}
+try {
+    foreach (write_starter(directory) as name) {
+        println("wrote " + name);
+    }
+} catch (RuntimeException e) {
+    fail(e->getMessage());
+}
+string enter = directory == "." ? "" : f"  cd {directory}\n";
+?string wrong = set_up_module(directory);
+if (wrong != null) {
+    fail(f"wrote the app, but couldn't download what it needs: {wrong}\n\nTo finish:\n{enter}  qiq get github.com/qiq-dev/qiqlet github.com/qiq-dev/wisp");
+}
+println(f"\nYour app is ready:\n{enter}  qiq run main.qiq    # then open http://127.0.0.1:8080");
