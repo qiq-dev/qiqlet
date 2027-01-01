@@ -1,3 +1,3 @@
 module github.com/qiq-dev/qiqlet
 
-qiq 1.4
+qiq 1.5

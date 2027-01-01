@@ -45,7 +45,7 @@ qiq mod init example.com/app    # if it has no qiq.mod yet
 qiq get github.com/qiq-dev/qiqlet
 ```
 
-It needs qiq 1.4 or later.
+It needs qiq 1.5 or later.
 
 ## Routes
 
