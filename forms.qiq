@@ -1,0 +1,65 @@
+// Forms that fill a class of your own:
+//
+//   Form<SignUp> form = new Form<SignUp>();
+//   ?SignUp input = form->read(c);
+//   if (input == null) {
+//       c->status(422)->html(signup_page(form));
+//       return;
+//   }
+//
+// The page shows what was typed with `form->text("age")`, and what's wrong
+// with `form->error("age")`.
+import form_decode from "std/net/http/server";
+import Context from "./qiqlet";
+import Errors, Validated from "./validation";
+
+// A form whose fields have the names of T's public properties, which can be
+// ints, doubles, bools, strings, and enums, or their ? forms.
+final class Form<T: object> {
+    // What's wrong with each field, once the form is read.
+    public Errors errors;
+    private map[string, string] fields;
+
+    // A form to fill in, which starts with the text in `fields`, if any.
+    function __construct(map[string, string] fields = {}) {
+        this->errors = new Errors();
+        this->fields = fields;
+    }
+
+    // What the user sent, converted to the types of T's properties, and
+    // validated if T is Validated. Or null if anything is wrong. The rules
+    // are only checked once every field has a value of the right type.
+    function read(Context c): ?T {
+        this->fields = c->request->formFields();
+        this->errors = new Errors();
+        map[string, string] wrong = {};
+        ?T input = form_decode(this->fields, wrong);
+        foreach (wrong as field => message) {
+            this->errors->add(field, message);
+        }
+        if (input == null) {
+            return null;
+        }
+        if (input instanceof Validated validated) {
+            validated->validate(this->errors);
+        }
+        return this->errors->any() ? null : input;
+    }
+
+    // The text in a field, or "".
+    function text(string field): string {
+        return this->fields[field] ?? "";
+    }
+
+    // Whether a checkbox is checked, or for radio buttons and the options
+    // of a select, whether `value` is the one chosen.
+    function checked(string field, ?string value = null): bool {
+        ?string sent = this->fields[field] ?? null;
+        return value == null ? sent != null : sent == value;
+    }
+
+    // What's wrong with a field, or null.
+    function error(string field): ?string {
+        return this->errors->get(field);
+    }
+}

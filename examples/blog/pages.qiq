@@ -1,8 +1,8 @@
 // The blog's pages, as methods that the routes in blog.qiq name.
 import Context, HttpError from "github.com/qiq-dev/qiqlet";
+import Form from "github.com/qiq-dev/qiqlet/forms";
 import Limiter from "github.com/qiq-dev/qiqlet/limits";
 import Sessions from "github.com/qiq-dev/qiqlet/sessions";
-import Errors, validate from "github.com/qiq-dev/qiqlet/validation";
 import bcrypt_verify from "std/crypto";
 import max from "std/math";
 import CommentInput, Post, PostInput, Posts from "./posts";
@@ -33,16 +33,16 @@ class ReaderPages {
     }
 
     function post(Context c): void {
-        this->show(c, this->find(c), new CommentInput(), new Errors());
+        this->show(c, this->find(c), new Form<CommentInput>());
     }
 
     function comment(Context c): void {
         Post post = this->find(c);
-        CommentInput input = new CommentInput(c->form("name") ?? "", c->form("body") ?? "");
-        Errors errors = validate(input);
-        if (errors->any()) {
+        Form<CommentInput> form = new Form<CommentInput>();
+        ?CommentInput input = form->read(c);
+        if (input == null) {
             c->status(422);
-            this->show(c, post, input, errors);
+            this->show(c, post, form);
             return;
         }
         this->posts->addComment(post, input);
@@ -69,9 +69,9 @@ class ReaderPages {
         return post;
     }
 
-    private function show(Context c, Post post, CommentInput input, Errors errors): void {
+    private function show(Context c, Post post, Form<CommentInput> form): void {
         Visitor visitor = this->sessions->get(c);
-        c->html(render_post(post, this->posts->comments(post), input, errors, visitor, visitor->takeNotice()));
+        c->html(render_post(post, this->posts->comments(post), form, visitor, visitor->takeNotice()));
     }
 }
 
@@ -116,14 +116,14 @@ class AuthorPages {
     }
 
     function newForm(Context c): void {
-        c->html(render_edit(null, new PostInput(), new Errors(), this->sessions->get(c)));
+        c->html(render_edit(null, new Form<PostInput>(), this->sessions->get(c)));
     }
 
     function add(Context c): void {
-        PostInput input = this->input(c);
-        Errors errors = validate(input);
-        if (errors->any()) {
-            c->status(422)->html(render_edit(null, input, errors, this->sessions->get(c)));
+        Form<PostInput> form = new Form<PostInput>();
+        ?PostInput input = form->read(c);
+        if (input == null) {
+            c->status(422)->html(render_edit(null, form, this->sessions->get(c)));
             return;
         }
         this->done(c, "Saved", this->posts->add(input)->url());
@@ -131,16 +131,19 @@ class AuthorPages {
 
     function editForm(Context c): void {
         Post post = this->find(c);
-        PostInput input = new PostInput(post->title, post->body, post->published != null);
-        c->html(render_edit(post, input, new Errors(), this->sessions->get(c)));
+        map[string, string] fields = {"title" => post->title, "body" => post->body};
+        if (post->published != null) {
+            fields["publish"] = "yes";
+        }
+        c->html(render_edit(post, new Form<PostInput>(fields), this->sessions->get(c)));
     }
 
     function change(Context c): void {
         Post post = this->find(c);
-        PostInput input = this->input(c);
-        Errors errors = validate(input);
-        if (errors->any()) {
-            c->status(422)->html(render_edit(post, input, errors, this->sessions->get(c)));
+        Form<PostInput> form = new Form<PostInput>();
+        ?PostInput input = form->read(c);
+        if (input == null) {
+            c->status(422)->html(render_edit(post, form, this->sessions->get(c)));
             return;
         }
         this->posts->change(post, input);
@@ -156,10 +159,6 @@ class AuthorPages {
         Post post = this->find(c);
         this->posts->removeComment(post, c->intParam("comment"));
         this->done(c, "Comment deleted", post->url());
-    }
-
-    private function input(Context c): PostInput {
-        return new PostInput(c->form("title") ?? "", c->form("body") ?? "", c->form("publish") != null);
     }
 
     private function find(Context c): Post {

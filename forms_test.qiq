@@ -1,0 +1,74 @@
+import Test from "std/testing";
+import Form from "./forms";
+import App, Context from "./qiqlet";
+import TestClient from "./testing";
+import Errors, Validated from "./validation";
+
+enum Plan: string { case Free = "free"; case Paid = "paid"; }
+
+class SignUp implements Validated {
+    function __construct(public string name, public int age, public Plan plan = Plan::Free, public bool news = false,
+        public ?double height = null) {}
+
+    function validate(Errors errors): void {
+        errors->required("name", this->name);
+        errors->range("age", this->age, 0, 150);
+    }
+}
+
+class Search {
+    public string words = "";
+    public int page = 1;
+}
+
+function form_app(): App {
+    App app = new App();
+    app->post("/signup", function(Context c): void {
+        Form<SignUp> form = new Form<SignUp>();
+        ?SignUp input = form->read(c);
+        if (input == null) {
+            string page = json_encode(form->errors->all());
+            c->status(422)->text(f"{page} age={form->text("age")} {form->checked("news")} {form->checked("plan", "paid")}");
+            return;
+        }
+        c->text(json_encode(input));
+    });
+    app->post("/search", function(Context c): void {
+        Form<Search> form = new Form<Search>();
+        ?Search input = form->read(c);
+        c->text(input == null ? form->error("page") ?? "?" : f"{input->words} {input->page}");
+    });
+    return app;
+}
+
+function test_forms_fill_a_class(Test t): void {
+    TestClient client = new TestClient(form_app());
+    t->equal(client->post("/signup",
+        {"name" => "Ada & é", "age" => "36", "plan" => "paid", "news" => "on", "height" => "1.7"})->text(),
+        "{\"name\":\"Ada & é\",\"age\":36,\"plan\":\"paid\",\"news\":true,\"height\":1.7}");
+    t->equal(client->post("/signup", {"name" => "Lin", "age" => "0", "height" => ""})->text(),
+        "{\"name\":\"Lin\",\"age\":0,\"plan\":\"free\",\"news\":false,\"height\":null}");
+    // A class without rules, and the query string, which isn't the form's.
+    t->equal(client->post("/search", {"words" => "qiq"})->text(), "qiq 1");
+    t->equal(client->post("/search?page=9", {"words" => "qiq"})->text(), "qiq 1");
+    t->equal(client->post("/search", {"page" => "x"})->text(), "must be a whole number");
+}
+
+function test_forms_say_whats_wrong(Test t): void {
+    TestClient client = new TestClient(form_app());
+    // The types, all at once, and then the rules.
+    t->equal(client->post("/signup", {"age" => "<x>", "plan" => "gold", "news" => "on"})->text(),
+        "{\"age\":\"must be a whole number\",\"plan\":\"isn't one of the choices\",\"name\":\"is required\"} age=<x> true false");
+    t->equal(client->post("/signup", {"name" => " ", "age" => "200", "plan" => "paid"})->text(),
+        "{\"name\":\"is required\",\"age\":\"must be from 0 to 150\"} age=200 false true");
+    t->equal(client->post("/signup")->status, 422);
+}
+
+function test_forms_to_fill_in(Test t): void {
+    Form<SignUp> form = new Form<SignUp>({"name" => "Ada"});
+    t->equal(form->text("name"), "Ada");
+    t->equal(form->text("age"), "");
+    t->equal(form->error("age"), null);
+    t->isFalse(form->checked("news"));
+    t->isFalse(new Form<SignUp>()->errors->any());
+}

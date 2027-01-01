@@ -1,6 +1,6 @@
-{% params Post post, Comment[] comments, CommentInput input, Errors errors, Visitor visitor, string notice %}
+{% params Post post, Comment[] comments, Form<CommentInput> form, Visitor visitor, string notice %}
 {% import Comment, CommentInput, Post from "../posts" %}
-{% import Errors from "github.com/qiq-dev/qiqlet/validation" %}
+{% import Form from "github.com/qiq-dev/qiqlet/forms" %}
 {% import Visitor from "../visitor" %}
 {% extends "layout.wisp" with (post->title, visitor, notice) %}
 
@@ -30,10 +30,10 @@
 <p>No comments yet.</p>
 {% endfor %}
 <form class="fields" method="post" action="{{ post->url() }}/comments#comments">
-<label>Name <input name="name" value="{{ input->name }}" maxlength="50" required></label>
-{% include "field_error.wisp" with (errors, "name") %}
-<label>Comment <textarea name="body" rows="4" maxlength="2000" required>{{ input->body }}</textarea></label>
-{% include "field_error.wisp" with (errors, "body") %}
+<label>Name <input name="name" value="{{ form->text("name") }}" maxlength="50" required></label>
+{% include "field_error.wisp" with (form->errors, "name") %}
+<label>Comment <textarea name="body" rows="4" maxlength="2000" required>{{ form->text("body") }}</textarea></label>
+{% include "field_error.wisp" with (form->errors, "body") %}
 <button>Add comment</button>
 </form>
 </section>

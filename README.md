@@ -142,20 +142,39 @@ An `Api` validates such a body before it calls your function. If something is wr
 - A class inside another is only validated if the outer one says so, with `nested` or `items`.
 - A body that's an array isn't validated by itself. In the handler: `Errors errors = new Errors(); errors->items("", lines); errors->throwIfAny();`
 
-For a form, call `validate`, and show what's wrong next to each field:
+## Forms
+
+A `Form` fills a class from a posted form, by the names of its public properties:
 
 ```qiq
+import Form from "github.com/qiq-dev/qiqlet/forms";
+
+app->get("/signup", fn(Context c) => c->html(signup_page(new Form<SignUp>())));
+
 app->post("/signup", function(Context c): void {
-    SignUp input = new SignUp(c->form("name") ?? "", c->form("email") ?? "");
-    Errors errors = validate(input);
-    if (errors->any()) {
-        c->status(422)->html(signup_page(input, errors));    // errors->get("name")
+    Form<SignUp> form = new Form<SignUp>();
+    ?SignUp input = form->read(c);
+    if (input == null) {
+        c->status(422)->html(signup_page(form));
         return;
     }
     accounts->add(input);
     c->redirect("/welcome");
 });
 ```
+
+`read` returns null if a field doesn't fit its property, such as `abc` for an int, or if the class is `Validated` and breaks a rule. The page then shows the form again:
+
+| | |
+|---|---|
+| `form->text("age")` | What was typed |
+| `form->error("age")` | What's wrong with it, such as `must be a whole number`, or null |
+| `form->checked("news")`, `form->checked("plan", "paid")` | Whether a checkbox is checked, or a radio button or option is the one chosen |
+
+- Properties can be ints, doubles, bools, strings, and enums, or their `?` forms, which are null for an empty field. The compiler refuses a class with others. For files, and groups of checkboxes with one name, use the context.
+- A field that isn't sent is its property's default, or false for a checkbox.
+- The rules are checked once every field has the right type.
+- To change something that exists, start with its text: `new Form<SignUp>({"name" => user->name})`.
 
 ## Groups and middleware
 
