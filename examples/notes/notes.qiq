@@ -38,40 +38,61 @@ class Notes {
     }
 }
 
-// Builds the app from what it needs, so a test can give it a database of its
-// own.
-function notes_app(Database db, map[string, User] tokens): App {
-    Notes notes = new Notes(db);
-    Local<User> currentUser = new Local<User>();
-    App app = new App();
+// The API's endpoints, as methods that the routes below name.
+class NotesApi {
+    private Local<User> currentUser;
 
-    app->get("/",
-        fn(Context c) => c->html("<!doctype html><title>Notes</title><h1>Notes</h1><p>The API is at /api/notes."));
+    function __construct(private Notes notes, private map[string, User] tokens) {
+        this->currentUser = new Local<User>();
+    }
 
-    Api api = app->api("/api");
-    api->use(function(Context c, function(): void next): void {
+    // Middleware: finds the user that the request's token is for.
+    function authenticate(Context c, function(): void next): void {
         string header = c->request->header("Authorization") ?? "";
-        ?User user = str_starts_with(header, "Bearer ") ? tokens[substr(header, 7)] ?? null : null;
+        ?User user = str_starts_with(header, "Bearer ") ? this->tokens[substr(header, 7)] ?? null : null;
         if (user == null) {
             throw new HttpError(401, "send a token: Authorization: Bearer ...");
         }
-        currentUser->set(c, user);
+        this->currentUser->set(c, user);
         next();
-    });
+    }
 
-    api->get("/notes", fn(Context c) => notes->all(currentUser->require(c)));
-    api->get("/notes/{id}", fn(Context c) => notes->find(currentUser->require(c), c->intParam("id")));
-    api->post("/notes", function(NewNote input, Context c): Note {
+    function list(Context c): Note[] {
+        return this->notes->all(this->currentUser->require(c));
+    }
+
+    function show(Context c): ?Note {
+        return this->notes->find(this->currentUser->require(c), c->intParam("id"));
+    }
+
+    function add(NewNote input, Context c): Note {
         if (trim(input->text) == "") {
             throw new HttpError(422, "a note needs some text");
         }
         c->status(201);
-        return notes->add(currentUser->require(c), input);
-    });
-    api->delete("/notes/{id}", function(Context c): void {
-        if (!notes->remove(currentUser->require(c), c->intParam("id"))) {
+        return this->notes->add(this->currentUser->require(c), input);
+    }
+
+    function remove(Context c): void {
+        if (!this->notes->remove(this->currentUser->require(c), c->intParam("id"))) {
             throw new HttpError(404);
         }
-    });
+    }
+}
+
+// Builds the app from what it needs, so a test can give it a database of its
+// own.
+function notes_app(Database db, map[string, User] tokens): App {
+    App app = new App();
+    app->get("/",
+        fn(Context c) => c->html("<!doctype html><title>Notes</title><h1>Notes</h1><p>The API is at /api/notes."));
+
+    NotesApi notes = new NotesApi(new Notes(db), tokens);
+    Api api = app->api("/api");
+    api->use(notes->authenticate);
+    api->get("/notes", notes->list);
+    api->get("/notes/{id}", notes->show);
+    api->post("/notes", notes->add);
+    api->delete("/notes/{id}", notes->remove);
     return app;
 }

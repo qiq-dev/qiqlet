@@ -1,0 +1,211 @@
+import Test from "std/testing";
+import Database from "std/sql";
+import sleep from "std/time";
+import App, Context, HttpError, csrf_protection from "./qiqlet";
+import CookieStore, DatabaseStore, SessionStore, Sessions from "./sessions";
+import TestClient, TestResponse from "./testing";
+
+class Keys {
+    const string SECRET = "0123456789abcdef0123456789abcdef";
+}
+
+class Visitor {
+    public ?int userId = null;
+    public string[] cart = [];
+    public ?string notice = null;
+}
+
+// What Visitor was in a later version of the app.
+class NewVisitor {
+    public ?string userId = null;
+    public int visits = 0;
+}
+
+class NoDefault {
+    public int id = 0;
+    function __construct(public string name) {}
+}
+
+function session_app(Sessions<Visitor> sessions): App {
+    App app = new App();
+    app->get("/", function(Context c): void {
+        Visitor v = sessions->get(c);
+        c->text(f"{v->userId ?? 0} {implode(v->cart, ",")}");
+    });
+    app->get("/none", fn(Context c) => c->text("no session"));
+    app->post("/add/{item}", function(Context c): void {
+        array_push(sessions->get(c)->cart, c->param("item"));
+        c->redirect("/");
+    });
+    app->post("/login", function(Context c): void {
+        sessions->renew(c);
+        sessions->get(c)->userId = 7;
+        c->redirect("/");
+    });
+    app->post("/logout", function(Context c): void {
+        sessions->end(c);
+        c->redirect("/");
+    });
+    app->post("/fail", function(Context c): void {
+        sessions->get(c)->cart = ["kept"];
+        throw new HttpError(422);
+    });
+    app->post("/restart", function(Context c): void {
+        sessions->end(c);
+        sessions->get(c)->cart = ["new"];
+        c->text("ok");
+    });
+    return app;
+}
+
+function check_store(Test t, SessionStore store): void {
+    App app = session_app(new Sessions<Visitor>(store));
+    TestClient client = new TestClient(app);
+    // Nothing is saved until something changes.
+    TestResponse first = client->get("/");
+    t->equal(first->text(), "0 ");
+    t->equal(len(first->cookies()), 0);
+    TestResponse added = client->post("/add/tea");
+    t->equal(added->status, 302);
+    t->equal(len(added->cookies()), 1);
+    t->isTrue(str_contains(added->cookies()[0], "HttpOnly") && str_contains(added->cookies()[0], "Max-Age=1209600"));
+    t->isTrue(!str_contains(added->cookies()[0], "Secure"));
+    client->post("/add/jam");
+    TestResponse read = client->get("/");
+    t->equal(read->text(), "0 tea,jam");
+    t->equal(len(read->cookies()), 0);
+    // Someone else has their own.
+    t->equal(new TestClient(app)->get("/")->text(), "0 ");
+    // Logging in keeps the cart, under a new cookie.
+    string before = client->cookie("session") ?? "";
+    client->post("/login");
+    t->isTrue(before != "" && client->cookie("session") != before);
+    t->equal(client->get("/")->text(), "7 tea,jam");
+    // An error still saves.
+    t->equal(client->post("/fail")->status, 422);
+    t->equal(client->get("/")->text(), "7 kept");
+    client->post("/logout");
+    t->equal(client->cookie("session"), null);
+    t->equal(client->get("/")->text(), "0 ");
+    client->post("/add/tea");
+    client->post("/restart");
+    t->equal(client->get("/")->text(), "0 new");
+    // Cookies that aren't the store's.
+    string good = client->cookie("session") ?? "";
+    foreach (["", "x", "nonsense%", good + "A", "A" + good, substr(good, 0, 20), "é"] as bad) {
+        TestClient other = new TestClient(app);
+        other->headers["Cookie"] = "session=" + bad;
+        t->equal(other->get("/")->text(), "0 ");
+    }
+}
+
+function test_cookie_store(Test t): void {
+    check_store(t, new CookieStore(Keys::SECRET));
+    t->throws(fn() => new CookieStore("short"), "InvalidArgumentException");
+    // Another secret, and the same one on another server.
+    string cookie = new CookieStore(Keys::SECRET)->save(null, "data", 0);
+    t->equal(new CookieStore(Keys::SECRET)->load(cookie), "data");
+    t->equal(new CookieStore(Keys::SECRET + "x")->load(cookie), null);
+    t->isTrue(!str_contains(cookie, "data"));
+}
+
+function test_database_store(Test t): void {
+    Database db = Database::open("sqlite::memory:");
+    DatabaseStore store = new DatabaseStore(db);
+    check_store(t, store);
+    t->throws(fn() => new DatabaseStore(db, "a; DROP"), "InvalidArgumentException");
+
+    // The old cookie is worth nothing after logging in, nor after logging
+    // out, even if a request that started before then saves.
+    App app = session_app(new Sessions<Visitor>(store));
+    TestClient client = new TestClient(app);
+    client->post("/add/tea");
+    string planted = client->cookie("session") ?? "";
+    client->post("/login");
+    TestClient thief = new TestClient(app);
+    thief->headers["Cookie"] = "session=" + planted;
+    t->equal(thief->get("/")->text(), "0 ");
+    string open = client->cookie("session") ?? "";
+    client->post("/logout");
+    store->save(open, "{}", 9999999999);
+    t->equal(store->load(open), null);
+    // The table doesn't have the cookie itself.
+    client->post("/add/x");
+    t->equal(db->queryOne("SELECT id FROM sessions WHERE id = ?", client->cookie("session") ?? ""), null);
+    store->save(null, "{}", 1);
+    int all = len(db->query("SELECT id FROM sessions"));
+    store->removeExpired();
+    t->equal(len(db->query("SELECT id FROM sessions")), all - 1);
+}
+
+function test_expiry_and_changes(Test t): void {
+    CookieStore store = new CookieStore(Keys::SECRET);
+    TestClient client = new TestClient(session_app(new Sessions<Visitor>(store, seconds: 2)));
+    client->post("/add/tea");
+    t->equal(client->get("/")->text(), "0 tea");
+    sleep(1.1);
+    // In use: kept going.
+    t->equal(len(client->get("/")->cookies()), 1);
+    sleep(1.1);
+    t->equal(client->get("/")->text(), "0 tea");
+    sleep(2.1);
+    t->equal(client->get("/")->text(), "0 ");
+
+    // The class changed: what can be read is, and what can't starts again.
+    client = new TestClient(session_app(new Sessions<Visitor>(store)));
+    client->post("/add/tea");
+    App later = new App();
+    Sessions<NewVisitor> sessions = new Sessions<NewVisitor>(store);
+    later->get("/", fn(Context c) => c->text(f"{sessions->get(c)->userId ?? "-"} {sessions->get(c)->visits}"));
+    TestClient after = new TestClient(later);
+    after->headers["Cookie"] = "session=" + (client->cookie("session") ?? "");
+    t->equal(after->get("/")->text(), "- 0");
+    client->post("/login");
+    after->headers["Cookie"] = "session=" + (client->cookie("session") ?? "");
+    t->equal(after->get("/")->text(), "- 0");
+
+    // Another Sessions' cookie doesn't pass for this one's.
+    TestClient admin = new TestClient(session_app(new Sessions<Visitor>(store, name: "admin")));
+    admin->headers["Cookie"] = "admin=" + (client->cookie("session") ?? "");
+    t->equal(admin->get("/")->text(), "0 ");
+}
+
+function test_secure_and_mistakes(Test t): void {
+    CookieStore store = new CookieStore(Keys::SECRET);
+    TestClient client = new TestClient(session_app(new Sessions<Visitor>(store, secure: true)));
+    t->isTrue(str_contains(client->post("/add/tea")->cookies()[0], "; Secure"));
+    t->throws(fn() => new Sessions<NoDefault>(store), "InvalidArgumentException");
+    t->throws(fn() => new Sessions<Visitor>(store, seconds: 0), "InvalidArgumentException");
+    // Too much for a cookie: an error page, not a session lost quietly.
+    App app = new App();
+    Sessions<Visitor> sessions = new Sessions<Visitor>(store);
+    app->get("/big", function(Context c): void {
+        sessions->get(c)->cart = [str_repeat("x", 5000)];
+        c->text("done");
+    });
+    t->equal(new TestClient(app)->get("/big")->status, 500);
+}
+
+function test_csrf(Test t): void {
+    App app = new App();
+    app->use(csrf_protection(["https://admin.example.com"]));
+    app->get("/", fn(Context c) => c->text("page"));
+    app->post("/", fn(Context c) => c->text("changed"));
+    TestClient client = new TestClient(app);
+    function(map[string, string]): int post = fn(headers) => client->request("POST", "/", "", headers)->status;
+    t->equal(post({}), 200);
+    t->equal(post({"Sec-Fetch-Site" => "same-origin", "Origin" => "http://localhost"}), 200);
+    t->equal(post({"Sec-Fetch-Site" => "none"}), 200);
+    t->equal(post({"Sec-Fetch-Site" => "cross-site", "Origin" => "https://evil.example"}), 403);
+    t->equal(post({"Sec-Fetch-Site" => "same-site", "Origin" => "https://blog.localhost"}), 403);
+    t->equal(post({"Sec-Fetch-Site" => "cross-site", "Origin" => "https://admin.example.com"}), 200);
+    t->equal(post({"Origin" => "http://LOCALHOST"}), 200);
+    t->equal(post({"Origin" => "http://localhost:81"}), 403);
+    t->equal(post({"Origin" => "https://evil.example"}), 403);
+    t->equal(post({"Origin" => "null"}), 403);
+    map[string, string] other = {"Sec-Fetch-Site" => "cross-site"};
+    t->equal(client->request("GET", "/", "", other)->status, 200);
+    t->equal(client->request("DELETE", "/", "", other)->status, 403);
+    t->throws(fn() => csrf_protection(["admin.example.com"]), "InvalidArgumentException");
+    t->throws(fn() => csrf_protection(["https://admin.example.com/"]), "InvalidArgumentException");
+}

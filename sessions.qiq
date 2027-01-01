@@ -1,0 +1,268 @@
+// Sessions: what an app remembers about a visitor from one request to the
+// next, in a class of its own rather than a map:
+//
+//   class Visitor {
+//       public ?int userId = null;
+//       public string[] cart = [];
+//   }
+//
+//   Sessions<Visitor> sessions = new Sessions(new CookieStore(secret));
+//   Visitor visitor = sessions->get(c);    // in a handler
+//   visitor->userId = user->id;            // saved with the response
+import bin2hex, decrypt_text, encrypt_text, hash, hash_bytes, random_bytes from "std/crypto";
+import time from "std/time";
+import random_int from "std/math";
+import preg_test from "std/regex";
+import Database from "std/sql";
+import Context, Local from "./qiqlet";
+
+// Where sessions are kept. `cookie` is the value of the visitor's cookie,
+// which the store chooses. Anyone can send any cookie, so a store must only
+// accept those it made.
+interface SessionStore {
+    // What was saved for `cookie`, or null if it isn't one of the store's,
+    // or its session is gone.
+    function load(string cookie): ?string;
+
+    // Saves `data`, which isn't needed after `expires` (a Unix time), and
+    // returns the cookie to load it with. `cookie` is that of the session
+    // it replaces, or null for a new one. If that session was removed in the
+    // meantime, it must stay removed.
+    function save(?string cookie, string data, int expires): string;
+
+    function remove(string cookie): void;
+}
+
+// Keeps each session in its visitor's cookie, encrypted, so there's nothing
+// to set up and every server with the same secret can read it. A session
+// takes at most about 2,500 bytes as JSON, and one that was ended can be
+// used again until it expires by someone who kept a copy of its cookie.
+final class CookieStore implements SessionStore {
+    private byte[] key;
+
+    // `secret` is any text of 32 characters or more that can't be guessed,
+    // such as what `openssl rand -hex 32` prints. Changing it ends every
+    // session.
+    function __construct(string secret) {
+        if (len(secret) < 32) {
+            throw new InvalidArgumentException(f"CookieStore: the secret must have at least 32 characters, found {len(secret)}");
+        }
+        // A key of its own, so nothing else encrypted with the secret can
+        // pass for a session.
+        this->key = hash_bytes(string_to_bytes("qiqlet session: " + secret), "sha256");
+    }
+
+    function load(string cookie): ?string {
+        try {
+            return decrypt_text(this->key, cookie);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    function save(?string cookie, string data, int expires): string {
+        return encrypt_text(this->key, data);
+    }
+
+    function remove(string cookie): void {}
+}
+
+// Keeps sessions in a database table, which it creates, so they can be any
+// size and end for good. The cookie is a random id, and the table has only
+// its hash: reading the table isn't enough to take over a session.
+final class DatabaseStore implements SessionStore {
+    private Database db;
+    private string table;
+
+    function __construct(Database db, string table = "sessions") {
+        if (!preg_test(table, "/^[A-Za-z_][A-Za-z0-9_]*$/")) {
+            throw new InvalidArgumentException(f"DatabaseStore: '{table}' isn't a table name");
+        }
+        this->db = db;
+        this->table = table;
+        db->execute(f"CREATE TABLE IF NOT EXISTS {table} (id VARCHAR(64) NOT NULL PRIMARY KEY, expires BIGINT NOT NULL, data TEXT NOT NULL)");
+    }
+
+    function load(string cookie): ?string {
+        return this->db->queryOne(f"SELECT data FROM {this->table} WHERE id = ?",
+            hash(cookie, "sha256"))?->getString("data");
+    }
+
+    function save(?string cookie, string data, int expires): string {
+        if (cookie != null) {
+            this->db->execute(f"UPDATE {this->table} SET data = ?, expires = ? WHERE id = ?", data, expires,
+                hash(cookie, "sha256"));
+            return cookie;
+        }
+        // Now and then, clear out the old ones.
+        if (random_int(1, 100) == 1) {
+            this->removeExpired();
+        }
+        string id = bin2hex(random_bytes(32));
+        this->db->execute(f"INSERT INTO {this->table} (id, expires, data) VALUES (?, ?, ?)",
+            hash(id, "sha256"), expires, data);
+        return id;
+    }
+
+    function remove(string cookie): void {
+        this->db->execute(f"DELETE FROM {this->table} WHERE id = ?", hash(cookie, "sha256"));
+    }
+
+    // Deletes the sessions that have expired. New sessions do it now and
+    // then.
+    function removeExpired(): void {
+        this->db->execute(f"DELETE FROM {this->table} WHERE expires < ?", time());
+    }
+}
+
+// What a store keeps: the session as JSON, when it ends, and the name of its
+// cookie, so that one of other Sessions with the same store isn't taken for it.
+private class Saved {
+    function __construct(public string name, public int expires, public string data) {}
+}
+
+// The session of the request being handled.
+private class Current<T> {
+    public ?string cookie = null;
+    public int expires = 0;
+    // The session as it was last saved.
+    public string json;
+    public T value;
+
+    function __construct(T value) {
+        this->value = value;
+        this->json = json_encode(value);
+    }
+}
+
+// The sessions of an app. T's public properties are what's kept, as JSON,
+// and each needs a default, or to be one that can be null: a new visitor's
+// session has those.
+final class Sessions<T> {
+    private SessionStore store;
+    private int seconds;
+    private string name;
+    private ?bool secure;
+    private Local<Current<T>> current;
+
+    // A session ends `seconds` after the visitor's last request, or a little
+    // sooner: it's only saved again once a tenth of that has passed, or when
+    // it changes. `name` is the cookie's. `secure` keeps the cookie to
+    // HTTPS; by default that's when the request came over HTTPS, which the
+    // app knows with serve's trustProxy.
+    function __construct(SessionStore store, int seconds = 1209600, string name = "session", ?bool secure = null) {
+        if (seconds < 1) {
+            throw new InvalidArgumentException(f"Sessions: seconds must be at least 1, found {seconds}");
+        }
+        this->store = store;
+        this->seconds = seconds;
+        this->name = name;
+        this->secure = secure;
+        this->current = new Local<Current<T>>();
+        try {
+            this->fresh();
+        } catch (JsonException e) {
+            throw new InvalidArgumentException(f"Sessions: every property of a session needs a default: {e->getMessage()}");
+        }
+    }
+
+    // The visitor's session, or a new one. Changes to it are saved once the
+    // request is handled, even if that ends in an error. A new session that
+    // nothing changes isn't saved, and sets no cookie.
+    function get(Context c): T {
+        return this->open(c)->value;
+    }
+
+    // Gives the session a new cookie. Call it when a visitor logs in, so a
+    // cookie that someone else planted in their browser before is no use.
+    function renew(Context c): void {
+        Current<T> current = this->open(c);
+        ?string cookie = current->cookie;
+        if (cookie != null) {
+            this->store->remove(cookie);
+            current->cookie = null;
+        }
+        current->expires = 0;
+        current->json = "";
+    }
+
+    // Ends the session, for logging out. `get` gives a new one after that.
+    function end(Context c): void {
+        Current<T> current = this->open(c);
+        ?string cookie = current->cookie;
+        if (cookie != null) {
+            this->store->remove(cookie);
+        }
+        current->cookie = null;
+        current->expires = 0;
+        current->value = this->fresh();
+        current->json = json_encode(current->value);
+        if (c->cookie(this->name) != null) {
+            c->response->deleteCookie(this->name);
+        }
+    }
+
+    // Saves the session now, if it changed. Only a handler that streams its
+    // response needs this, before it starts.
+    function save(Context c): void {
+        Current<T> current = this->open(c);
+        string json = json_encode(current->value);
+        int now = time();
+        bool changed = json != current->json;
+        // One that's in use is kept going; a new one that's empty isn't saved.
+        bool due = current->cookie != null && current->expires - now < this->seconds - this->seconds / 10;
+        bool sent = c->response->sent();
+        if (!changed && (!due || sent)) {
+            return;
+        }
+        int expires = now + this->seconds;
+        string cookie = this->store->save(current->cookie, json_encode(new Saved(this->name, expires, json)), expires);
+        if (sent && cookie != current->cookie) {
+            throw new LogicException("the session changed after the response was sent: call Sessions::save before streaming");
+        }
+        current->cookie = cookie;
+        current->expires = expires;
+        current->json = json;
+        if (!sent) {
+            c->response->setCookie(this->name, cookie, maxAge: this->seconds,
+                secure: this->secure ?? c->request->scheme == "https");
+        }
+    }
+
+    private function open(Context c): Current<T> {
+        ?Current<T> opened = this->current->get(c);
+        if (opened != null) {
+            return opened;
+        }
+        Current<T> current = this->load(c->cookie(this->name));
+        // Before Local's own, which forgets the session.
+        c->onFinish(fn() => this->save(c));
+        this->current->set(c, current);
+        return current;
+    }
+
+    private function load(?string cookie): Current<T> {
+        ?string text = cookie != null ? this->store->load(cookie) : null;
+        if (text != null) {
+            try {
+                Saved saved = json_decode(text);
+                if (saved->name == this->name && saved->expires > time()) {
+                    T value = json_decode(saved->data);
+                    Current<T> current = new Current<T>(value);
+                    current->cookie = cookie;
+                    current->expires = saved->expires;
+                    current->json = saved->data;
+                    return current;
+                }
+            } catch (JsonException e) {
+                // Saved by a version of the app whose session was another
+                // class: this visitor starts again.
+            }
+        }
+        return new Current<T>(this->fresh());
+    }
+
+    private function fresh(): T {
+        return json_decode("{}", requireAll: true);
+    }
+}

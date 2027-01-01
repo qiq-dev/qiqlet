@@ -1,0 +1,13 @@
+// Serves the login example on port 8080, with its data in ./login.db. Log in
+// as ada, with the password "difference engine":
+//
+//   qiq run examples/login/main.qiq
+import Database from "std/sql";
+import Accounts, login_app from "./login";
+
+Database db = Database::open("sqlite:login.db");
+Accounts accounts = new Accounts(db);
+if (!accounts->has("ada")) {
+    accounts->add("ada", "difference engine");
+}
+login_app(db, accounts)->serve("127.0.0.1:8080");

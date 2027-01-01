@@ -93,6 +93,7 @@ api->delete("/users/{id}", fn(Context c) => users->remove(c->intParam("id")));  
 ```
 
 - `post`, `put`, and `patch` read the body into the type of the function's first parameter. Every property must be there, unless it has a default or can be null. A body that doesn't fit is a 400 that says why, and your function isn't called.
+- A method of an object can be a handler too, named without parentheses: `api->get("/users/{id}", users->show)`. That keeps related endpoints, and what they need, in one class.
 - The request must say `Content-Type: application/json`, or it's a 415. That also keeps out forms on other sites, which can't send it.
 - Errors are JSON, including a 404 for a path under `/api` that has no route: `{"error": "Not Found"}`.
 - Only public properties are written, so keep what clients mustn't see, such as a password's hash, private or in another class.
@@ -135,6 +136,82 @@ api->get("/me", fn(Context c) => currentUser->require(c));
 ```
 
 `require` throws if nothing was set for the request, and `get` returns null.
+
+## Sessions
+
+A session is a class of your own, so a misspelled field or the wrong type doesn't compile:
+
+```qiq
+import CookieStore, Sessions from "github.com/qiq-dev/qiqlet/sessions";
+
+class Visitor {
+    public ?int userId = null;
+    public string[] cart = [];
+}
+
+string secret = getenv("APP_SECRET") ?? throw new RuntimeException("set APP_SECRET");
+Sessions<Visitor> sessions = new Sessions<Visitor>(new CookieStore(secret));
+
+app->post("/cart/{item}", function(Context c): void {
+    array_push(sessions->get(c)->cart, c->param("item"));    // saved with the response
+    c->redirect("/cart");
+});
+```
+
+| | |
+| --- | --- |
+| `get(c)` | The visitor's session, or a new one. Changes are saved once the request is handled. |
+| `renew(c)` | Gives it a new cookie. **Call it when someone logs in**, so a cookie planted in their browser earlier is no use. |
+| `end(c)` | Ends it, for logging out |
+| `save(c)` | Saves it now, which only a handler that streams its response needs, before it starts |
+
+- Public properties are kept, as JSON. Each needs a default, or to be one that can be null.
+- A session that nothing changes isn't saved, and sets no cookie.
+- It ends two weeks after the last visit, or `new Sessions<Visitor>(store, seconds: 3600)`.
+- Behind a proxy with HTTPS, serve with `trustProxy: true`, and the cookie is only sent over HTTPS. `secure: true` does that whatever the request says.
+- If two requests of one visitor change the session at the same time, the last one to finish wins.
+
+There are two stores:
+
+- `CookieStore(secret)` keeps the session in the cookie itself, encrypted. There's nothing to set up, and it works with any number of servers. It holds about 2,500 bytes, and someone with a copy of the cookie can use it until it expires, even after the visitor logs out. Make the secret with `openssl rand -hex 32`.
+- `DatabaseStore(db)` keeps it in a table, `sessions`, which it creates. Sessions can be larger, and logging out ends them for good.
+
+For anything else, implement `SessionStore`. With [redis](https://github.com/qiq-dev/redis), for example:
+
+```qiq
+class RedisStore implements SessionStore {
+    function __construct(private Redis redis) {}
+
+    function load(string cookie): ?string {
+        return this->redis->get("session:" + cookie);
+    }
+
+    function save(?string cookie, string data, int expires): string {
+        string id = cookie ?? bin2hex(random_bytes(32));
+        // xx: a session that was ended meanwhile stays ended.
+        this->redis->set("session:" + id, data, ex: expires - time(), nx: cookie == null, xx: cookie != null);
+        return id;
+    }
+
+    function remove(string cookie): void {
+        this->redis->del("session:" + cookie);
+    }
+}
+```
+
+## Forms on other sites
+
+Without protection, a form on another site could post to yours as whoever is logged in (cross-site request forgery). One line stops that:
+
+```qiq
+app->use(csrf_protection());
+```
+
+Your forms need no hidden tokens. Browsers say where a request comes from, in the `Sec-Fetch-Site` and `Origin` headers, and one that would change something gets a 403 if that's another site, or another subdomain of yours. To allow one, give its origin: `csrf_protection(["https://admin.example.com"])`.
+
+- Only `GET`, `HEAD`, and `OPTIONS` are let through without a check, so don't change anything in those.
+- A request with neither header is let through, since it's from a program such as curl, or a browser from before 2020 or so.
+- If a proxy is in front, it must pass on the `Host` header. nginx needs `proxy_set_header Host $host;`.
 
 ## Errors
 
@@ -200,14 +277,17 @@ app->serve("127.0.0.1:8080", trustProxy: true, concurrency: 100);
 
 qiqlet adds about 5 microseconds of CPU time to each request, compared with the standard library's router on its own.
 
-## Example
+## Examples
 
-[examples/notes](examples/notes) is a small API with a login, a database, and tests:
+- [examples/login](examples/login) has pages that need a login, with hashed passwords, a session, and protected forms.
+- [examples/notes](examples/notes) is a small JSON API with tokens and a database.
+
+Both have tests. To run one:
 
 ```sh
-qiq run examples/notes/main.qiq
+qiq run examples/login/main.qiq
 ```
 
 ## Not there yet
 
-Sessions, CSRF protection for forms, and validation rules, such as a minimum length. Until then, check a token of your own in forms that change something for a user with a login cookie.
+Validation rules, such as a minimum length. Until then, check in the handler, and throw `HttpError(422, "...")`.

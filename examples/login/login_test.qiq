@@ -1,0 +1,28 @@
+import Test from "std/testing";
+import Database from "std/sql";
+import TestClient, TestResponse from "github.com/qiq-dev/qiqlet/testing";
+import Accounts, login_app from "./login";
+
+function test_login(Test t): void {
+    Database db = Database::open("sqlite::memory:");
+    Accounts accounts = new Accounts(db, cost: 4);
+    accounts->add("ada", "secret");
+    TestClient client = new TestClient(login_app(db, accounts));
+
+    t->equal(client->get("/")->header("Location"), "/login");
+    t->equal(client->post("/login", {"name" => "ada", "password" => "wrong"})->status, 422);
+    t->equal(client->post("/login", {"name" => "bob", "password" => "nobody"})->status, 422);
+    t->equal(client->get("/")->status, 302);
+
+    t->equal(client->post("/login", {"name" => "ada", "password" => "secret"})->header("Location"), "/");
+    string home = client->get("/")->text();
+    t->isTrue(str_contains(home, "Hello, ada") && str_contains(home, "logged in"));
+    t->isFalse(str_contains(client->get("/")->text(), "logged in"));
+
+    // Another site can't log her out.
+    client->headers["Sec-Fetch-Site"] = "cross-site";
+    t->equal(client->post("/logout")->status, 403);
+    client->headers["Sec-Fetch-Site"] = "same-origin";
+    t->equal(client->post("/logout")->status, 302);
+    t->equal(client->get("/")->status, 302);
+}

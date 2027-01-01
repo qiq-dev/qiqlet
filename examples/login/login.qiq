@@ -1,0 +1,109 @@
+// A page that needs a login: accounts with hashed passwords, a session, and
+// forms that other sites can't submit. main.qiq serves it.
+import App, Context, Group, csrf_protection from "github.com/qiq-dev/qiqlet";
+import DatabaseStore, Sessions from "github.com/qiq-dev/qiqlet/sessions";
+import bcrypt_hash, bcrypt_verify from "std/crypto";
+import Database from "std/sql";
+
+// What's remembered about a visitor.
+class Visitor {
+    public ?string name = null;
+    // Shown once, on the next page.
+    public ?string notice = null;
+}
+
+class Accounts {
+    // Checked when there's no such account, so that takes as long.
+    private string nobody;
+
+    function __construct(private Database db, private int cost = 12) {
+        db->execute("CREATE TABLE IF NOT EXISTS accounts (name VARCHAR(100) NOT NULL PRIMARY KEY, password TEXT NOT NULL)");
+        this->nobody = bcrypt_hash("nobody", cost);
+    }
+
+    function add(string name, string password): void {
+        this->db->execute("INSERT INTO accounts (name, password) VALUES (?, ?)", name,
+            bcrypt_hash(password, this->cost));
+    }
+
+    function has(string name): bool {
+        return this->db->queryOne("SELECT name FROM accounts WHERE name = ?", name) != null;
+    }
+
+    function check(string name, string password): bool {
+        ?string hash = this->db->queryOne("SELECT password FROM accounts WHERE name = ?", name)?->getString("password");
+        bool right = bcrypt_verify(password, hash ?? this->nobody);
+        return right && hash != null;
+    }
+}
+
+// The pages, as methods that the routes below name.
+class Pages {
+    function __construct(private Accounts accounts, private Sessions<Visitor> sessions) {}
+
+    function home(Context c): void {
+        Visitor visitor = this->sessions->get(c);
+        string notice = visitor->notice ?? "";
+        visitor->notice = null;
+        string name = visitor->name ?? "";
+        c->html(page(notice, f"<h1>Hello, {htmlspecialchars(name)}</h1>"
+            + `<form method="post" action="/logout"><button>Log out</button></form>`));
+    }
+
+    function loginForm(Context c): void {
+        c->html(login_page(""));
+    }
+
+    function login(Context c): void {
+        string name = c->form("name") ?? "";
+        if (!this->accounts->check(name, c->form("password") ?? "")) {
+            c->status(422)->html(login_page("Wrong name or password"));
+            return;
+        }
+        this->sessions->renew(c);
+        Visitor visitor = this->sessions->get(c);
+        visitor->name = name;
+        visitor->notice = "You're logged in";
+        c->redirect("/");
+    }
+
+    function logout(Context c): void {
+        this->sessions->end(c);
+        c->redirect("/login");
+    }
+
+    // Middleware for the pages that need a login.
+    function requireLogin(Context c, function(): void next): void {
+        if (this->sessions->get(c)->name == null) {
+            c->redirect("/login");
+            return;
+        }
+        next();
+    }
+}
+
+private function page(string notice, string body): string {
+    string shown = notice != "" ? f"<p><strong>{htmlspecialchars(notice)}</strong></p>" : "";
+    return "<!doctype html><title>Login example</title>" + shown + body;
+}
+
+private function login_page(string notice): string {
+    return page(notice, `<form method="post" action="/login">
+<p><label>Name <input name="name" required></label>
+<p><label>Password <input name="password" type="password" required></label>
+<p><button>Log in</button>
+</form>`);
+}
+
+function login_app(Database db, Accounts accounts): App {
+    Pages pages = new Pages(accounts, new Sessions<Visitor>(new DatabaseStore(db)));
+    App app = new App();
+    app->use(csrf_protection());
+    app->get("/login", pages->loginForm);
+    app->post("/login", pages->login);
+    app->post("/logout", pages->logout);
+    Group account = app->group("");
+    account->use(pages->requireLogin);
+    account->get("/", pages->home);
+    return app;
+}

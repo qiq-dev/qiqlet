@@ -12,6 +12,7 @@
 // An App has routes for pages, an Api typed ones for JSON. Both are Routes,
 // which have a path prefix, middleware, and groups of their own.
 import File from "std/file";
+import preg_test from "std/regex";
 import Request, ResponseWriter, Router, UploadedFile, http_file_server, http_log, http_serve, http_strip_prefix
     from "std/net/http/server";
 
@@ -149,12 +150,23 @@ final class Context {
         this->response->write(body);
     }
 
-    // For App.
+    // For App. Every action runs, then the first exception of one is thrown.
     function finish(): void {
-        foreach (this->finishers as action) {
-            action();
+        ?Exception first = null;
+        while (len(this->finishers) > 0) {
+            (function(): void)[] actions = this->finishers;
+            this->finishers = [];
+            foreach (actions as action) {
+                try {
+                    action();
+                } catch (Exception e) {
+                    first = first ?? e;
+                }
+            }
         }
-        this->finishers = [];
+        if (first != null) {
+            throw first;
+        }
     }
 }
 
@@ -211,6 +223,48 @@ private function run((function(Context, function(): void): void)[] middleware, i
     current(c, function(): void {
         run(middleware, index + 1, c, handler);
     });
+}
+
+// Middleware that protects an app from other sites' forms and scripts
+// (cross-site request forgery): `app->use(csrf_protection())`. Requests that
+// change something, which are all but GET, HEAD, and OPTIONS, are a 403 when
+// a browser says they come from another site, in the Sec-Fetch-Site header or,
+// for older browsers and plain HTTP, Origin. Forms need no tokens. Requests
+// with neither header aren't from a browser that such an attack could use.
+// `trusted` are origins to allow, such as "https://admin.example.com".
+function csrf_protection(string[] trusted = []): function(Context, function(): void): void {
+    foreach (trusted as origin) {
+        if (!preg_test(origin, "#^https?://[^/]+$#")) {
+            throw new InvalidArgumentException(f"csrf_protection: an origin is like \"https://example.com\", found \"{origin}\"");
+        }
+    }
+    return function(Context c, function(): void next): void {
+        if (!same_site(c->request, trusted)) {
+            throw new HttpError(403, "this request came from another site");
+        }
+        next();
+    };
+}
+
+private function same_site(Request r, string[] trusted): bool {
+    if (r->method == "GET" || r->method == "HEAD" || r->method == "OPTIONS") {
+        return true;
+    }
+    ?string origin = r->header("Origin");
+    if (origin != null && in_array(trusted, origin)) {
+        return true;
+    }
+    ?string site = r->header("Sec-Fetch-Site");
+    if (site != null) {
+        // "none" is the visitor's own doing, such as a bookmark.
+        return site == "same-origin" || site == "none";
+    }
+    if (origin == null) {
+        return true;
+    }
+    // Without the scheme, which a proxy may not have passed on.
+    int host = strpos(origin, "://");
+    return host >= 0 && strtolower(substr(origin, host + 3)) == strtolower(r->header("Host") ?? "");
 }
 
 // Routes with a path prefix and middleware in common: an App, a Group, or an
@@ -483,25 +537,31 @@ final class App extends Routes {
 
     // The app as a handler for std/net/http/server, such as for http_gzip.
     function handler(): function(Request, ResponseWriter): void {
-        return function(Request r, ResponseWriter w): void {
-            this->respond(r, w);
-        };
+        return this->respond;
     }
 
     // Handles one request.
     function respond(Request r, ResponseWriter w): void {
         Context c = new Context(r, w);
         try {
-            run(this->middleware, 0, c, function(Context c): void {
-                this->route(c);
-            });
+            try {
+                run(this->middleware, 0, c, this->route);
+            } catch (Exception e) {
+                if (w->sent()) {
+                    // Too late for an error page: the server ends the
+                    // connection.
+                    throw e;
+                }
+                this->fail(c, e);
+            } finally {
+                c->finish();
+            }
         } catch (Exception e) {
+            // From an onFinish action, such as one that saves something.
             if (w->sent()) {
-                // Too late for an error page: the server ends the connection.
                 throw e;
             }
             this->fail(c, e);
-        } finally {
             c->finish();
         }
     }
