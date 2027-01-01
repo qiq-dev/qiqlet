@@ -1,0 +1,174 @@
+// Validation: rules for values that the types alone can't say, kept in the
+// class they're for.
+//
+//   class NewUser implements Validated {
+//       function __construct(public string name, public int age) {}
+//
+//       function validate(Errors errors): void {
+//           errors->required("name", this->name);
+//           errors->range("age", this->age, 0, 150);
+//       }
+//   }
+//
+// An Api validates such a body before it calls the handler, and replies with
+// a 422 that says what's wrong. For a form, see `validate`.
+import preg_test from "std/regex";
+
+// A class that can say what's wrong with its values.
+interface Validated {
+    function validate(Errors errors): void;
+}
+
+// What's wrong with `input`, if anything.
+function validate(Validated input): Errors {
+    Errors errors = new Errors();
+    input->validate(errors);
+    return errors;
+}
+
+// Thrown to reply with a 422 and what's wrong with each field. From an Api:
+// {"error": "name: is required", "fields": {"name": "is required"}}.
+final class ValidationError extends RuntimeException {
+    public map[string, string] fields;
+
+    function __construct(map[string, string] fields) {
+        string message = "";
+        foreach (fields as field => wrong) {
+            message = f"{field}: {wrong}";
+            break;
+        }
+        parent::__construct(message, 422);
+        this->fields = fields;
+    }
+}
+
+// Collects what's wrong, by field: the first thing for each. The rules let
+// null through, except `required`, so a field that can be null is optional.
+final class Errors {
+    private map[string, string] messages = {};
+    // What field names start with, in a value inside another.
+    private string path = "";
+
+    // Whether anything is wrong.
+    function any(): bool {
+        return len(this->messages) > 0;
+    }
+
+    // What's wrong with a field, or null.
+    function get(string field): ?string {
+        return this->messages[field] ?? null;
+    }
+
+    // What's wrong with each field that has something wrong.
+    function all(): map[string, string] {
+        return this->messages;
+    }
+
+    // Replies with a 422 if anything is wrong.
+    function throwIfAny(): void {
+        if (this->any()) {
+            throw new ValidationError(this->messages);
+        }
+    }
+
+    // Says that something is wrong with a field, unless something already is.
+    function add(string field, string message): void {
+        string full = this->path != "" && !str_starts_with(field, "[") ? f"{this->path}.{field}" : this->path + field;
+        if (!map_key_exists(this->messages, full)) {
+            this->messages[full] = message;
+        }
+    }
+
+    // A rule of your own: says `message` unless `ok`.
+    function check(string field, bool ok, string message): void {
+        if (!ok) {
+            this->add(field, message);
+        }
+    }
+
+    // It must be there, and not blank.
+    function required(string field, ?string value): void {
+        this->check(field, value != null && trim(value) != "", "is required");
+    }
+
+    // It must have from `min` to `max` characters.
+    function length(string field, ?string value, int min, int max): void {
+        if (value == null) {
+            return;
+        }
+        int length = len(value);
+        if (length < min) {
+            this->add(field, f"must have at least {min} {min == 1 ? "character" : "characters"}");
+        } else if (length > max) {
+            this->add(field, f"must have at most {max} {max == 1 ? "character" : "characters"}");
+        }
+    }
+
+    // It must be from `min` to `max`.
+    function range(string field, ?int value, int min, int max): void {
+        if (value != null) {
+            this->check(field, value >= min && value <= max, f"must be from {min} to {max}");
+        }
+    }
+
+    // The same for a double.
+    function doubleRange(string field, ?double value, double min, double max): void {
+        if (value != null) {
+            this->check(field, value >= min && value <= max, f"must be from {min} to {max}");
+        }
+    }
+
+    // It must look like an email address. Only sending to it tells whether
+    // it is one.
+    function email(string field, ?string value): void {
+        if (value != null) {
+            this->check(field, len(value) <= 254
+                && preg_test(value, "/\\A[^\\s@<>\"(),:;]+@[^\\s@<>\"(),:;.]+(\\.[^\\s@<>\"(),:;.]+)+\\z/"),
+                "must be an email address");
+        }
+    }
+
+    // It must be an http or https URL, so one that's safe to link to.
+    function url(string field, ?string value): void {
+        if (value != null) {
+            this->check(field, preg_test(value, "#\\Ahttps?://[^\\s/?\\#\"<>]+([/?\\#][^\\s\"<>]*)?\\z#i"),
+                "must be an http or https URL");
+        }
+    }
+
+    // It must match a regular expression, such as "/^[a-z0-9-]+$/".
+    function matches(string field, ?string value, string pattern, string message): void {
+        if (value != null) {
+            this->check(field, preg_test(value, pattern), message);
+        }
+    }
+
+    // It must be one of `allowed`.
+    function oneOf(string field, ?string value, string[] allowed): void {
+        if (value != null) {
+            this->check(field, in_array(allowed, value), "must be one of: " + implode(allowed, ", "));
+        }
+    }
+
+    // Validates a value inside this one: "address.city".
+    function nested(string field, ?Validated value): void {
+        if (value == null) {
+            return;
+        }
+        string outer = this->path;
+        this->path = outer != "" && !str_starts_with(field, "[") ? f"{outer}.{field}" : outer + field;
+        try {
+            value->validate(this);
+        } finally {
+            this->path = outer;
+        }
+    }
+
+    // Validates each value of an array: "lines[2].amount". With "" for the
+    // field, the array is the whole body: "[2].amount".
+    function items<T: Validated>(string field, T[] values): void {
+        foreach (values as index => value) {
+            this->nested(f"{field}[{index}]", value);
+        }
+    }
+}

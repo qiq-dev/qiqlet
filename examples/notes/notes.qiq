@@ -1,5 +1,6 @@
 // Notes: a page, and a JSON API that needs a token. main.qiq serves it.
 import Api, App, Context, HttpError, Local from "github.com/qiq-dev/qiqlet";
+import Errors, Validated from "github.com/qiq-dev/qiqlet/validation";
 import Database from "std/sql";
 
 class User {
@@ -10,8 +11,13 @@ class Note {
     function __construct(public int id, public string text, public bool done) {}
 }
 
-class NewNote {
+class NewNote implements Validated {
     function __construct(public string text, public bool done = false) {}
+
+    function validate(Errors errors): void {
+        errors->required("text", this->text);
+        errors->length("text", this->text, 1, 1000);
+    }
 }
 
 // Where notes are kept.
@@ -66,9 +72,6 @@ class NotesApi {
     }
 
     function add(NewNote input, Context c): Note {
-        if (trim(input->text) == "") {
-            throw new HttpError(422, "a note needs some text");
-        }
         c->status(201);
         return this->notes->add(this->currentUser->require(c), input);
     }

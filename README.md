@@ -98,6 +98,62 @@ api->delete("/users/{id}", fn(Context c) => users->remove(c->intParam("id")));  
 - Errors are JSON, including a 404 for a path under `/api` that has no route: `{"error": "Not Found"}`.
 - Only public properties are written, so keep what clients mustn't see, such as a password's hash, private or in another class.
 
+## Validation
+
+What the types can't say, such as a minimum length, goes in the class itself:
+
+```qiq
+import Errors, Validated from "github.com/qiq-dev/qiqlet/validation";
+
+class NewUser implements Validated {
+    function __construct(public string name, public int age, public ?string email = null) {}
+
+    function validate(Errors errors): void {
+        errors->required("name", this->name);
+        errors->length("name", this->name, 2, 50);
+        errors->range("age", this->age, 0, 150);
+        errors->email("email", this->email);
+        errors->check("name", this->name != "admin", "is taken");
+    }
+}
+```
+
+An `Api` validates such a body before it calls your function. If something is wrong, the reply is a 422 with the first thing wrong with each field:
+
+```json
+{"error": "name: is required", "fields": {"name": "is required", "age": "must be from 0 to 150"}}
+```
+
+| | |
+| --- | --- |
+| `required(field, value)` | There, and not blank |
+| `length(field, value, min, max)` | From `min` to `max` characters |
+| `range(field, value, min, max)`, `doubleRange(...)` | A number from `min` to `max` |
+| `email(field, value)`, `url(field, value)` | Looks like an email address, or is an http or https URL |
+| `matches(field, value, pattern, message)` | Matches a regular expression |
+| `oneOf(field, value, allowed)` | One of an array of strings |
+| `check(field, ok, message)` | A rule of your own |
+| `nested(field, value)`, `items(field, values)` | The rules of a value inside this one, or of each in an array, with names such as `address.city` and `lines[2].amount` |
+
+- Every rule but `required` lets null through, so a field that can be null is optional.
+- A class inside another is only validated if the outer one says so, with `nested` or `items`.
+- A body that's an array isn't validated by itself. In the handler: `Errors errors = new Errors(); errors->items("", lines); errors->throwIfAny();`
+
+For a form, call `validate`, and show what's wrong next to each field:
+
+```qiq
+app->post("/signup", function(Context c): void {
+    SignUp input = new SignUp(c->form("name") ?? "", c->form("email") ?? "");
+    Errors errors = validate(input);
+    if (errors->any()) {
+        c->status(422)->html(signup_page(input, errors));    // errors->get("name")
+        return;
+    }
+    accounts->add(input);
+    c->redirect("/welcome");
+});
+```
+
 ## Groups and middleware
 
 A group's routes share a path and middleware. Middleware gets the context and a function that carries on:
@@ -287,7 +343,3 @@ Both have tests. To run one:
 ```sh
 qiq run examples/login/main.qiq
 ```
-
-## Not there yet
-
-Validation rules, such as a minimum length. Until then, check in the handler, and throw `HttpError(422, "...")`.

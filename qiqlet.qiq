@@ -15,6 +15,7 @@ import File from "std/file";
 import preg_test from "std/regex";
 import Request, ResponseWriter, Router, UploadedFile, http_file_server, http_log, http_serve, http_strip_prefix
     from "std/net/http/server";
+import Validated, ValidationError, validate from "./validation";
 
 // Thrown to reply with an error: `throw new HttpError(404)`. Without a
 // message, it's the status's own, such as "Not Found". Clients see the
@@ -391,7 +392,8 @@ final class Api extends InnerRoutes {
 
     // Reads the request's body into an In, and replies with what `action`
     // returns. A body that isn't one is a 400 that says what's wrong, and
-    // the action isn't called.
+    // one that its class says isn't valid (see Validated) a 422. Then the
+    // action isn't called.
     function post<In, Out>(string path, function(In, Context): Out action): void {
         this->withBody("POST", path, action);
     }
@@ -425,6 +427,9 @@ final class Api extends InnerRoutes {
             // Only what's wrong with the body is the client's mistake, not
             // JSON that the action reads.
             In input = decode_body<In>(body);
+            if (input instanceof Validated validated) {
+                validate(validated)->throwIfAny();
+            }
             reply(c, action(input, c));
         });
     }
@@ -467,6 +472,11 @@ private function reply<T>(Context c, T value): void {
     }
     c->header("Content-Type", "application/json");
     c->response->write(json);
+}
+
+// An Api's reply to a body that isn't valid.
+private class InvalidReply {
+    function __construct(public string error, public map[string, string] fields) {}
 }
 
 // A web application: its routes, middleware, and error pages.
@@ -608,8 +618,12 @@ final class App extends Routes {
 
     private function fail(Context c, Exception e): void {
         HttpError error = new HttpError(500);
+        map[string, string] fields = {};
         if (e instanceof HttpError known) {
             error = known;
+        } else if (e instanceof ValidationError invalid) {
+            error = new HttpError(422, invalid->getMessage());
+            fields = invalid->fields;
         } else {
             log_exception(c->request, e);
             if (this->debug) {
@@ -619,7 +633,11 @@ final class App extends Routes {
         c->response->clear();
         c->status(error->status);
         if (this->isApi(c->request->path)) {
-            c->json({"error" => error->getMessage()});
+            if (len(fields) > 0) {
+                c->json(new InvalidReply(error->getMessage(), fields));
+            } else {
+                c->json({"error" => error->getMessage()});
+            }
             return;
         }
         if (this->errorPage != null) {

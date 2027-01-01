@@ -1,0 +1,141 @@
+import Test from "std/testing";
+import Api, App, Context, HttpError from "./qiqlet";
+import TestClient, TestResponse from "./testing";
+import Errors, Validated, ValidationError, validate from "./validation";
+
+class Address implements Validated {
+    function __construct(public string city, public ?string zip = null) {}
+
+    function validate(Errors errors): void {
+        errors->required("city", this->city);
+        errors->matches("zip", this->zip, "/^[0-9]{5}$/", "must be 5 digits");
+    }
+}
+
+class Line implements Validated {
+    function __construct(public int amount, public ?Address to = null) {}
+
+    function validate(Errors errors): void {
+        errors->range("amount", this->amount, 1, 10);
+        errors->nested("to", this->to);
+    }
+}
+
+class Order implements Validated {
+    function __construct(public string name, public Address address, public Line[] lines = []) {}
+
+    function validate(Errors errors): void {
+        errors->required("name", this->name);
+        errors->length("name", this->name, 3, 5);
+        errors->nested("address", this->address);
+        errors->items("lines", this->lines);
+        errors->check("lines", len(this->lines) < 3, "can't be more than 2");
+    }
+}
+
+class Plain {
+    function __construct(public int n) {}
+}
+
+function shop(): App {
+    App app = new App();
+    Api api = app->api("/api");
+    api->post("/orders", fn(Order order, Context c) => order->name);
+    api->put("/plain", fn(Plain plain, Context c) => plain->n);
+    api->post("/number", fn(int n, Context c) => n + 1);
+    api->post("/maybe", fn(?Address address, Context c) => address == null ? "none" : address->city);
+    api->post("/lines", function(Line[] lines, Context c): int {
+        Errors errors = new Errors();
+        errors->items("", lines);
+        errors->throwIfAny();
+        return len(lines);
+    });
+    app->post("/page", function(Context c): void {
+        validate(new Address(c->form("city") ?? ""))->throwIfAny();
+        c->text("ok");
+    });
+    return app;
+}
+
+function send(TestClient client, string method, string path, string json): string {
+    TestResponse r = client->request(method, path, json, {"Content-Type" => "application/json"});
+    return f"{r->status} {r->text()}";
+}
+
+function test_bodies(Test t): void {
+    TestClient client = new TestClient(shop());
+    t->equal(send(client, "POST", "/api/orders", `{"name":"Anna","address":{"city":"Rome"}}`), `200 "Anna"`);
+    t->equal(send(client, "POST", "/api/orders",
+        `{"name":" ","address":{"city":"","zip":"1"},"lines":[{"amount":1},{"amount":0,"to":{"city":""}}]}`),
+        `422 {"error":"name: is required","fields":{"name":"is required","address.city":"is required","address.zip":"must be 5 digits","lines[1].amount":"must be from 1 to 10","lines[1].to.city":"is required"}}`);
+    t->equal(send(client, "POST", "/api/orders", `{"name":"Al","address":{"city":"Rome"}}`),
+        `422 {"error":"name: must have at least 3 characters","fields":{"name":"must have at least 3 characters"}}`);
+    // The wrong type is still a 400.
+    t->equal(send(client, "POST", "/api/orders", `{"name":"Al"}`), `400 {"error":"missing \"address\""}`);
+    t->equal(send(client, "PUT", "/api/plain", `{"n":1}`), "200 1");
+    t->equal(send(client, "POST", "/api/number", "1"), "200 2");
+    t->equal(send(client, "POST", "/api/maybe", "null"), `200 "none"`);
+    t->equal(send(client, "POST", "/api/maybe", `{"city":""}`),
+        `422 {"error":"city: is required","fields":{"city":"is required"}}`);
+    t->equal(send(client, "POST", "/api/lines", `[{"amount":1},{"amount":11}]`),
+        `422 {"error":"[1].amount: must be from 1 to 10","fields":{"[1].amount":"must be from 1 to 10"}}`);
+    t->equal(send(client, "POST", "/api/lines", `[{"amount":1}]`), "200 1");
+}
+
+function test_pages(Test t): void {
+    App app = shop();
+    TestClient client = new TestClient(app);
+    t->equal(client->post("/page", {"city" => "Rome"})->text(), "ok");
+    t->equal(client->post("/page")->text(), "422 city: is required\n");
+    app->onError(fn(Context c, HttpError e) => c->html(f"<p>{e->status} {e->getMessage()}"));
+    t->equal(client->post("/page")->text(), "<p>422 city: is required");
+}
+
+function test_rules(Test t): void {
+    Errors errors = new Errors();
+    t->isFalse(errors->any());
+    errors->throwIfAny();
+    foreach (["a@b.co", "first.last+tag@mail.example.com", "é@exämple.org"] as good) {
+        errors->email(good, good);
+    }
+    foreach (["https://example.com", "HTTP://a.b:80/x?y=1#z", "http://localhost/é"] as good) {
+        errors->url(good, good);
+    }
+    errors->length("l", "é漢😀", 3, 3);
+    errors->range("r", 5, 5, 5);
+    errors->doubleRange("d", 0.5, 0.0, 1.0);
+    errors->oneOf("o", "b", ["a", "b"]);
+    errors->length("null", null, 1, 2);
+    errors->range("null", null, 1, 2);
+    errors->doubleRange("null", null, 1.0, 2.0);
+    errors->email("null", null);
+    errors->url("null", null);
+    errors->matches("null", null, "/x/", "no");
+    errors->oneOf("null", null, []);
+    errors->nested("null", null);
+    t->equal(len(errors->all()), 0);
+
+    string[] emails = ["", "a", "a@b", "@b.co", "a b@c.de", "a@b..c", "a@b.co\n", "a@b.co, c@d.ef", "<a@b.co>",
+        str_repeat("a", 250) + "@b.co"];
+    foreach (emails as index => bad) {
+        errors->email(f"email {index}", bad);
+    }
+    string[] urls = ["", "example.com", "javascript:alert(1)", "http://", "https:///x", "http://a b", "ftp://a.b",
+        "http://a.b\n", `http://a"onclick=x`, " http://a.b"];
+    foreach (urls as index => bad) {
+        errors->url(f"url {index}", bad);
+    }
+    t->equal(len(errors->all()), len(emails) + len(urls));
+
+    errors = new Errors();
+    errors->required("a", null);
+    errors->length("b", "abc", 0, 1);
+    errors->length("b", "abc", 9, 10);
+    errors->doubleRange("c", 1.5, 0.0, 1.0);
+    errors->oneOf("d", "x", ["a", "b"]);
+    t->equal(json_encode(errors->all()),
+        `{"a":"is required","b":"must have at most 1 character","c":"must be from 0 to 1","d":"must be one of: a, b"}`);
+    t->equal(errors->get("a"), "is required");
+    t->equal(errors->get("z"), null);
+    t->throws(fn() => errors->throwIfAny(), "ValidationError");
+}
