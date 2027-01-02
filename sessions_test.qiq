@@ -140,15 +140,16 @@ function test_database_store(Test t): void {
 
 function test_expiry_and_changes(Test t): void {
     CookieStore store = new CookieStore(Keys::SECRET);
-    TestClient client = new TestClient(session_app(new Sessions<Visitor>(store, seconds: 2)));
+    // They end on a whole second, so this one lasts from 3 to 4.
+    TestClient client = new TestClient(session_app(new Sessions<Visitor>(store, seconds: 4)));
     client->post("/add/tea");
     t->equal(client->get("/")->text(), "0 tea");
-    sleep(1.1);
+    sleep(2.1);
     // In use: kept going.
     t->equal(len(client->get("/")->cookies()), 1);
-    sleep(1.1);
-    t->equal(client->get("/")->text(), "0 tea");
     sleep(2.1);
+    t->equal(client->get("/")->text(), "0 tea");
+    sleep(4.1);
     t->equal(client->get("/")->text(), "0 ");
 
     // The class changed: what can be read is, and what can't starts again.
